@@ -42,6 +42,7 @@ import {
 } from './layout';
 import {
   averageColor,
+  bookPalette,
   makeCoverCanvas,
   makePageEdgesCanvas,
   makeProcessingCoverCanvas,
@@ -49,6 +50,8 @@ import {
   makeProcessingSpineCanvas,
   makeSpineCanvas,
   makeUploadGhostCanvas,
+  shelfClothColors,
+  shelfTitle,
 } from './fallbackTextures';
 import {
   makeCavityShadeCanvas,
@@ -63,6 +66,7 @@ import {
   type ShelfStructure,
 } from './shelfThemes';
 import { Icon } from '../Icon';
+import { useArtTexture } from './useArtTexture';
 import { useChaptersAvailable } from './useChaptersAvailable';
 import './BookShelf3D.css';
 
@@ -136,7 +140,6 @@ function isBookImportPending(book: Book): boolean {
   return book.status === 'processing';
 }
 
-const CLOTH_FALLBACK = '#3a3026';
 /** Ribbon bookmark on the last-read book. */
 const RIBBON_RED = '#a63d2b';
 
@@ -150,19 +153,6 @@ const SHELF_LABEL_HEIGHT = 0.14;
 const SHELF_LABEL_HIT_BELOW = 0.035;
 const SHELF_LABEL_FONT = '800 70px Arial, Helvetica, sans-serif';
 const SHELF_LABEL_PLACEHOLDER_FONT = '700 54px Arial, Helvetica, sans-serif';
-
-/** A tiny solid-color canvas used as a neutral placeholder while loading. */
-function makeNeutralCanvas(w = 16, h = 16): HTMLCanvasElement {
-  const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
-  const ctx = c.getContext('2d');
-  if (ctx) {
-    ctx.fillStyle = '#4a3f34';
-    ctx.fillRect(0, 0, w, h);
-  }
-  return c;
-}
 
 /** Label art. `placeholder` draws the grey prompt on an empty holder. */
 function makeShelfLabelCanvas(
@@ -223,75 +213,6 @@ function makeShelfLabelCanvas(
   ctx.textBaseline = 'middle';
   ctx.fillText(text, c.width / 2, 64);
   return c;
-}
-
-/** Loads an image texture, falling back to generated canvas artwork.
- *  While a URL is loading, returns a neutral dark placeholder instead of the
- *  colorful fallback so the shelf looks clean during initial load. */
-function useArtTexture(
-  url: string | null,
-  makeFallback: () => HTMLCanvasElement,
-  fallbackKey: string,
-  onLoaded?: (tex: THREE.Texture) => void
-): THREE.Texture {
-  const onLoadedRef = useRef(onLoaded);
-  onLoadedRef.current = onLoaded;
-
-  const fallback = useMemo(() => {
-    const tex = new THREE.CanvasTexture(makeFallback());
-    tex.colorSpace = THREE.SRGBColorSpace;
-    return tex;
-  }, [fallbackKey]);
-  useEffect(() => () => fallback.dispose(), [fallback]);
-
-  const neutral = useMemo(() => {
-    if (!url) return null;
-    const tex = new THREE.CanvasTexture(makeNeutralCanvas());
-    tex.colorSpace = THREE.SRGBColorSpace;
-    return tex;
-  }, [url]);
-  useEffect(() => () => neutral?.dispose(), [neutral]);
-
-  const [loaded, setLoaded] = useState<THREE.Texture | null>(null);
-  useEffect(() => () => loaded?.dispose(), [loaded]);
-
-  useEffect(() => {
-    setLoaded(null);
-    if (!url) return;
-    let cancelled = false;
-    const loader = new THREE.TextureLoader();
-    loader.setCrossOrigin('anonymous');
-    const apply = (tex: THREE.Texture) => {
-      if (cancelled) {
-        tex.dispose();
-        return;
-      }
-      tex.colorSpace = THREE.SRGBColorSpace;
-      tex.anisotropy = 8;
-      setLoaded(tex);
-      onLoadedRef.current?.(tex);
-    };
-    loader.load(url, apply, undefined, () => {
-      if (cancelled) return;
-      const bust = url + (url.includes('?') ? '&' : '?') + 'cors=1';
-      loader.load(bust, apply, undefined, () => {
-        if (cancelled) return;
-        // Both attempts failed — settle on the colorful fallback, and report
-        // it as loaded so the shelf's reveal gate doesn't wait forever.
-        setLoaded(fallback);
-        onLoadedRef.current?.(fallback);
-      });
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [fallback, url]);
-
-  // No URL → colorful fallback immediately.
-  // URL loading → neutral dark placeholder.
-  // URL resolved → real texture (or fallback on failure).
-  if (!url) return fallback;
-  return loaded ?? neutral ?? fallback;
 }
 
 function ShelfLabel({
@@ -443,7 +364,11 @@ interface BookMeshProps {
   /** Can't be opened right now (choosing a spot for a new book). */
   inert?: boolean;
   onSelect: (uuid: string) => void;
-  onSpineRatio: (uuid: string, ratio: number) => void;
+  onSpineResolved: (
+    uuid: string,
+    ratio: number,
+    failedUrl: string | null
+  ) => void;
   onArtReady: (uuid: string) => void;
   processingProgress: number;
   /** Most recently read book: ribbon bookmark + sits pulled out a little. */
@@ -456,6 +381,8 @@ interface BookMeshProps {
   /** Owned books off public shelves can be dragged; everything else can't. */
   draggable: boolean;
   layout: ShelfLayout;
+  /** Optional cloth chosen from the book's position in a generated row. */
+  clothColor?: string;
   draggingUuid: React.MutableRefObject<string | null>;
   dragPointerId: React.MutableRefObject<number | null>;
   dragWorldPos: React.MutableRefObject<THREE.Vector3>;
@@ -475,7 +402,7 @@ function BookMesh({
   anySelected,
   inert = false,
   onSelect,
-  onSpineRatio,
+  onSpineResolved,
   onArtReady,
   processingProgress,
   isRecent,
@@ -484,6 +411,7 @@ function BookMesh({
   dragDist,
   draggable,
   layout,
+  clothColor,
   draggingUuid,
   dragPointerId,
   dragWorldPos,
@@ -521,14 +449,7 @@ function BookMesh({
   const restZ = position[2] + jitter.pushIn + (emphasized ? 0.3 : 0);
   const restY = shelfY + (emphasized ? 0.07 : 0);
 
-  // Cloth color (back cover, page rims) sampled from the spine art.
-  const [cloth, setCloth] = useState(CLOTH_FALLBACK);
-
-  const hasSpineUrl = !!book.book_spine_img_url;
-  const hasCoverUrl = !!book.book_cover_img_url;
   const processing = isBookImportPending(book);
-  const [spineLoaded, setSpineLoaded] = useState(false);
-  const [coverLoaded, setCoverLoaded] = useState(false);
 
   // Real pointer drag: pick up an owned book and move it to a new bay.
   // Pointer capture (set on pointerdown) keeps move/up events targeting this
@@ -665,41 +586,57 @@ function BookMesh({
     },
     [dragPointerId, draggingUuid, dragShift, onDragEnd, book.uuid]
   );
-  const displayTitle = book.original_title || book.title;
+  const displayTitle = shelfTitle(book);
   const processingClarity = Math.max(
     0,
     Math.min(1, Number.isFinite(processingProgress) ? processingProgress : 0)
   );
   const processingTextureStep = Math.round(processingClarity * 10) / 10;
 
-  const spineTex = useArtTexture(
-    book.book_spine_img_url,
-    () => makeSpineCanvas(displayTitle),
-    `spine:${displayTitle}`,
-    (tex) => {
-      setSpineLoaded(true);
-      const img = tex.image as HTMLImageElement;
-      if (img?.width && img?.height) {
-        onSpineRatio(book.uuid, clampSpineRatio(img.width / img.height));
-        setCloth(averageColor(img, CLOTH_FALLBACK));
-      }
-    }
+  const { uuid, author, language_pair: languagePair } = book;
+  const lettering = useMemo(
+    () => ({ title: displayTitle, author, languagePair }),
+    [displayTitle, author, languagePair]
   );
-  const coverTex = useArtTexture(
-    book.book_cover_img_url,
-    () => makeCoverCanvas(displayTitle, book.author),
-    `cover:${displayTitle}:${book.author}`,
-    () => setCoverLoaded(true)
+  const palette = useMemo(
+    () => bookPalette(uuid, clothColor),
+    [uuid, clothColor]
   );
+  const drawSpine = useCallback(
+    () => makeSpineCanvas(lettering, palette, failed),
+    [lettering, palette, failed]
+  );
+  const spine = useArtTexture(book.book_spine_img_url, drawSpine);
+  const ratio = spine.image
+    ? clampSpineRatio(spine.image.width / spine.image.height)
+    : DEFAULT_SPINE_RATIO;
+  const failedUrl = spine.image ? null : book.book_spine_img_url;
+  useEffect(() => {
+    if (spine.ready) onSpineResolved(uuid, ratio, failedUrl);
+  }, [spine.ready, onSpineResolved, uuid, ratio, failedUrl]);
+
+  // The binding and any missing cover share the actual spine's cloth.
+  const binding = useMemo(
+    () =>
+      spine.image ? bookPalette(uuid, averageColor(spine.image)) : palette,
+    [spine.image, uuid, palette]
+  );
+  const drawCover = useCallback(
+    () => makeCoverCanvas(lettering, binding),
+    [lettering, binding]
+  );
+  const cover = useArtTexture(book.book_cover_img_url, drawCover);
   const processingSpineTex = useMemo(() => {
+    if (!processing) return null;
     const tex = new THREE.CanvasTexture(
       makeProcessingSpineCanvas(displayTitle, processingTextureStep)
     );
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = 8;
     return tex;
-  }, [displayTitle, processingTextureStep]);
+  }, [processing, displayTitle, processingTextureStep]);
   const processingCoverTex = useMemo(() => {
+    if (!processing) return null;
     const tex = new THREE.CanvasTexture(
       makeProcessingCoverCanvas(
         displayTitle,
@@ -710,24 +647,17 @@ function BookMesh({
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = 8;
     return tex;
-  }, [book.author, displayTitle, processingTextureStep]);
-  useEffect(
-    () => () => {
-      processingSpineTex.dispose();
-      processingCoverTex.dispose();
-    },
-    [processingCoverTex, processingSpineTex]
-  );
-  const effectiveSpineTex = processing ? processingSpineTex : spineTex;
-  const effectiveCoverTex = processing ? processingCoverTex : coverTex;
-  // Books without URLs are ready immediately; books with URLs wait for load.
-  const artReady =
-    processing ||
-    ((!hasSpineUrl || spineLoaded) && (!hasCoverUrl || coverLoaded));
+  }, [processing, book.author, displayTitle, processingTextureStep]);
+  useEffect(() => () => processingSpineTex?.dispose(), [processingSpineTex]);
+  useEffect(() => () => processingCoverTex?.dispose(), [processingCoverTex]);
+  const effectiveSpineTex = processingSpineTex ?? spine.texture;
+  const effectiveCoverTex = processingCoverTex ?? cover.texture;
+  const artReady = processing || (spine.ready && cover.ready);
+  const hasArtUrl = !!(book.book_spine_img_url || book.book_cover_img_url);
   useEffect(() => {
-    if (artReady) onArtReady(book.uuid);
-  }, [artReady, book.uuid, onArtReady]);
-  const effectiveCloth = processing ? '#5f5a52' : cloth;
+    if (hasArtUrl && artReady) onArtReady(uuid);
+  }, [hasArtUrl, artReady, uuid, onArtReady]);
+  const effectiveCloth = processing ? '#5f5a52' : binding.bg;
   const pagesTex = useMemo(() => {
     const t = new THREE.CanvasTexture(makePageEdgesCanvas(effectiveCloth));
     t.colorSpace = THREE.SRGBColorSpace;
@@ -755,6 +685,8 @@ function BookMesh({
   );
   useEffect(() => () => ribbonMat.dispose(), [ribbonMat]);
   const ribbonBase = useMemo(() => new THREE.Color(RIBBON_RED), []);
+  // Keep the bookmark clear of the printed language pair.
+  const ribbonX = !spine.image && languagePair ? width / 3 : 0;
 
   // Warning sticker for a failed translation, so the book can be told
   // apart on the shelf without opening it. Dims with the book.
@@ -996,7 +928,7 @@ function BookMesh({
         {/* -x: back cover, cloth colored to match the spine art */}
         <meshStandardMaterial
           attach="material-1"
-          color={cloth}
+          color={effectiveCloth}
           roughness={0.68}
           envMap={bookEnvMap}
           envMapIntensity={initBook.current.sheen}
@@ -1032,13 +964,13 @@ function BookMesh({
         <group>
           <mesh
             material={ribbonMat}
-            position={[0, bookHeight / 2 + 0.004, BOOK_DEPTH / 2 - 0.045]}
+            position={[ribbonX, bookHeight / 2 + 0.004, BOOK_DEPTH / 2 - 0.045]}
           >
             <boxGeometry args={[Math.min(0.026, width * 0.55), 0.008, 0.09]} />
           </mesh>
           <mesh
             material={ribbonMat}
-            position={[0, bookHeight / 2 - 0.058, BOOK_DEPTH / 2 + 0.006]}
+            position={[ribbonX, bookHeight / 2 - 0.058, BOOK_DEPTH / 2 + 0.006]}
           >
             <boxGeometry args={[Math.min(0.026, width * 0.55), 0.12, 0.006]} />
           </mesh>
@@ -2130,21 +2062,46 @@ const BookShelf3D: React.FC<BookShelf3DProps> = ({
     return () => clearTimeout(t);
   }, [allArtReady, loading, revealed]);
 
-  const handleSpineRatio = useCallback((uuid: string, ratio: number) => {
-    setSpineRatios((prev) => {
-      if (Math.abs((prev.get(uuid) ?? DEFAULT_SPINE_RATIO) - ratio) < 0.001) {
-        return prev;
-      }
-      const next = new Map(prev);
-      next.set(uuid, ratio);
-      return next;
-    });
-  }, []);
+  // A replacement URL gets a fresh attempt even if the old one failed.
+  const [failedSpines, setFailedSpines] = useState(new Map<string, string>());
+  const handleSpineResolved = useCallback(
+    (uuid: string, ratio: number, failedUrl: string | null) => {
+      setFailedSpines((prev) => {
+        if ((prev.get(uuid) ?? null) === failedUrl) return prev;
+        const next = new Map(prev);
+        if (failedUrl) next.set(uuid, failedUrl);
+        else next.delete(uuid);
+        return next;
+      });
+      setSpineRatios((prev) => {
+        if (Math.abs((prev.get(uuid) ?? DEFAULT_SPINE_RATIO) - ratio) < 0.001) {
+          return prev;
+        }
+        const next = new Map(prev);
+        next.set(uuid, ratio);
+        return next;
+      });
+    },
+    []
+  );
 
   const layout = useMemo(
     () => layoutBooks(books, spineRatios, undefined, undefined, shelfSlots),
     [books, spineRatios, shelfSlots]
   );
+  const bookByUuid = useMemo(
+    () => new Map(books.map((b) => [b.uuid, b])),
+    [books]
+  );
+  const clothColors = useMemo(() => {
+    const generated = layout.placements.filter(({ uuid }) => {
+      const book = bookByUuid.get(uuid);
+      if (!book || isBookImportPending(book)) return false;
+      const url = book.book_spine_img_url;
+      return !url || failedSpines.get(uuid) === url;
+    });
+    return shelfClothColors(generated);
+  }, [layout.placements, bookByUuid, failedSpines]);
   // Ribbon + pull-out marker for the book the user last read. progressMap is
   // empty for signed-out visitors, so the shelf stays unmarked for them.
   const recentUuid = useMemo(
@@ -2208,10 +2165,6 @@ const BookShelf3D: React.FC<BookShelf3DProps> = ({
   const dragShift = useRef<{ uuids: Set<string>; amount: number } | null>(null);
   // Set while the pointer rests on a shelf label (see ShelfLabel).
   const gazeHold = useRef(false);
-  const bookByUuid = useMemo(
-    () => new Map(books.map((b) => [b.uuid, b])),
-    [books]
-  );
   // Books sitting on a public (seeded-collection) shelf are locked in place,
   // even when the viewer happens to own them.
   const publicShelfUuids = useMemo(
@@ -2348,7 +2301,7 @@ const BookShelf3D: React.FC<BookShelf3DProps> = ({
               anySelected={selectedUuid !== null || picking}
               inert={picking}
               onSelect={picking ? ignoreSelect : setSelectedUuid}
-              onSpineRatio={handleSpineRatio}
+              onSpineResolved={handleSpineResolved}
               onArtReady={handleArtReady}
               processingProgress={processingProgress}
               isRecent={p.uuid === recentUuid}
@@ -2362,6 +2315,7 @@ const BookShelf3D: React.FC<BookShelf3DProps> = ({
                 !publicShelfUuids.has(book.uuid)
               }
               layout={layout}
+              clothColor={clothColors.get(p.uuid)}
               draggingUuid={draggingUuid}
               dragPointerId={dragPointerId}
               dragWorldPos={dragWorldPos}
@@ -2501,11 +2455,10 @@ const BookShelf3D: React.FC<BookShelf3DProps> = ({
           </button>
           <div className="closet3d-panel-heading">{t.closet.bookInfo}</div>
           <div className="closet3d-panel-print">{t.closet.titleField}</div>
-          <h2>{selectedBook.original_title || selectedBook.title}</h2>
-          {selectedBook.original_title &&
-            selectedBook.title !== selectedBook.original_title && (
-              <h3>{selectedBook.title}</h3>
-            )}
+          <h2>{shelfTitle(selectedBook)}</h2>
+          {selectedBook.title !== shelfTitle(selectedBook) && (
+            <h3>{selectedBook.title}</h3>
+          )}
           <div className="closet3d-panel-row">
             <span className="closet3d-panel-print">{t.closet.authorField}</span>
             <span className="closet3d-panel-entry">{selectedBook.author}</span>
