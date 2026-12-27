@@ -50,9 +50,7 @@ const MOCK_USER_BOOKS = [
 ];
 
 // The classic 2D shelf is now only a fallback for browsers without WebGL.
-// Snapshot tests force that path by stubbing out the WebGL contexts; the 3D
-// closet gets a smoke test (WebGL output is not pixel-stable enough for
-// snapshot comparison).
+// Stub out WebGL for these snapshots. See shelf3d.spec.ts for 3D coverage.
 const disableWebGL = () => {
   const original = HTMLCanvasElement.prototype.getContext;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -129,15 +127,6 @@ test.describe('Bookshelf Visual Regression', () => {
 
     await expect(page).toHaveScreenshot('bookshelf-full.png', {
       maxDiffPixelRatio: 0.01,
-    });
-  });
-
-  test('3d closet view renders a WebGL canvas by default', async ({ page }) => {
-    await page.goto('/');
-
-    // The closet is lazy-loaded; wait for its canvas to appear.
-    await expect(page.locator('.closet3d-root canvas')).toBeVisible({
-      timeout: 15000,
     });
   });
 
