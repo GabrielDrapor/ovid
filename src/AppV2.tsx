@@ -15,6 +15,7 @@ import {
 import { useI18n } from './i18n';
 import { useToast } from './components/Dialogs';
 import { createProgressSync, type ProgressBody } from './utils/progress-sync';
+import { forgetBook, rememberBook } from './utils/pwa-resume';
 import './App.css';
 
 interface Chapter {
@@ -38,6 +39,8 @@ interface ChapterContent {
   title: string;
   originalTitle: string;
   author: string;
+  ownerId: number | null;
+  languagePair: string | null;
   styles: string;
   currentChapter: number;
   chapterInfo: {
@@ -52,34 +55,29 @@ interface ChapterContent {
 interface AppV2Props {
   bookUuid: string;
   onBackToShelf: () => void;
+  resumed?: boolean;
 }
 
 // The API answers 404 when a book doesn't exist or this user can't open it.
 class BookNotFoundError extends Error {}
 
 // Fetch cloud progress and merge with local — cloud wins if newer
-const fetchAndMergeProgress = async (
-  uuid: string
-): Promise<ReadingProgress> => {
-  const local = getLocalProgress(uuid);
-
+const fetchAndMergeProgress = async (uuid: string, local: ReadingProgress) => {
   try {
     const response = await fetchApi(`/api/book/${uuid}/progress`);
-    const data = (await response.json()) as { progress: CloudProgress | null };
-    const { merged, source } = mergeProgress(local, data.progress);
-
-    // Update localStorage if cloud won
-    if (source === 'cloud') {
-      localStorage.setItem(PROGRESS_KEY(uuid), JSON.stringify(merged));
-    }
-
-    return merged;
+    const { progress } = (await response.json()) as {
+      progress: (CloudProgress & { is_completed?: number }) | null;
+    };
+    return {
+      ...mergeProgress(local, progress),
+      completed: !!progress?.is_completed,
+    };
   } catch {
-    return local;
+    return { merged: local, source: 'local', completed: false };
   }
 };
 
-function AppV2({ bookUuid, onBackToShelf }: AppV2Props) {
+function AppV2({ bookUuid, onBackToShelf, resumed }: AppV2Props) {
   const { t } = useI18n();
   const [chapterContent, setChapterContent] = useState<ChapterContent | null>(
     null
@@ -94,18 +92,16 @@ function AppV2({ bookUuid, onBackToShelf }: AppV2Props) {
   );
 
   // Initialize from local progress first, then merge with cloud
-  const initialProgress = useRef(getLocalProgress(bookUuid));
-  const [currentChapter, setCurrentChapter] = useState(
-    initialProgress.current.chapter
-  );
+  const [initialProgress] = useState(() => getLocalProgress(bookUuid));
+  const [currentChapter, setCurrentChapter] = useState(initialProgress.chapter);
   const [targetXpath, setTargetXpath] = useState<string | undefined>(
-    initialProgress.current.xpath
+    initialProgress.xpath
   );
   // Undefined until cloud merge resolves — reader won't mount until then,
   // so its initial state always reflects the most recent known toggle.
   const [initialShowOriginal, setInitialShowOriginal] = useState<
     boolean | undefined
-  >(initialProgress.current.showOriginal);
+  >(initialProgress.showOriginal);
 
   // Track current visible xpath and intra-chapter fraction for saving
   const currentXpathRef = useRef<string | undefined>(undefined);
@@ -131,11 +127,35 @@ function AppV2({ bookUuid, onBackToShelf }: AppV2Props) {
 
   // Share state
   const [shareToken, setShareToken] = useState<string | null>(null);
-  const [bookOwnerId, setBookOwnerId] = useState<number | null>(null);
-  const [languagePair, setLanguagePair] = useState<string | undefined>(
-    undefined
-  );
-  const { user } = useUser();
+  const { user, loading: userLoading, authUnavailable } = useUser();
+  const accountId = user?.id ?? null;
+  const isOwner = accountId !== null && accountId === chapterContent?.ownerId;
+  const readerAccount = useRef<number | null>();
+
+  useEffect(() => {
+    if (userLoading || authUnavailable) return;
+    const switched =
+      readerAccount.current !== undefined &&
+      readerAccount.current !== accountId;
+    readerAccount.current = accountId;
+    if (switched || notFound) {
+      forgetBook();
+      if (switched || resumed) onBackToShelf();
+    } else if (chapterContent) {
+      // Save only after the server has granted access and returned a chapter.
+      rememberBook(bookUuid, accountId);
+    }
+  }, [
+    accountId,
+    userLoading,
+    authUnavailable,
+    bookUuid,
+    chapterContent,
+    notFound,
+    resumed,
+    onBackToShelf,
+  ]);
+
   const [showToast, toastNode] = useToast();
 
   // Server-side progress sync. Signed out there is no account to save to, so
@@ -218,27 +238,20 @@ function AppV2({ bookUuid, onBackToShelf }: AppV2Props) {
   // Save progress to localStorage only (URL stays clean as /book/{uuid})
   const saveProgress = useCallback(
     (chapter: number, xpath?: string) => {
-      // When xpath is not provided, preserve the existing saved xpath
-      // only if we're on the same chapter (avoids stale xpath from a different chapter)
-      if (!xpath) {
-        const existing = localStorage.getItem(PROGRESS_KEY(bookUuid));
-        if (existing) {
-          try {
-            const prev = JSON.parse(existing) as ReadingProgress;
-            if (prev.chapter === chapter && prev.xpath) {
-              xpath = prev.xpath;
-            }
-          } catch {
-            /* ignore */
-          }
-        }
+      try {
+        const previous = getLocalProgress(bookUuid);
+        const progress: ReadingProgress = {
+          chapter,
+          xpath:
+            xpath ||
+            (previous.chapter === chapter ? previous.xpath : undefined),
+          showOriginal: previous.showOriginal,
+          timestamp: Date.now(),
+        };
+        localStorage.setItem(PROGRESS_KEY(bookUuid), JSON.stringify(progress));
+      } catch {
+        // A storage quota or privacy setting must not block the reader.
       }
-      const progress: ReadingProgress = {
-        chapter,
-        xpath,
-        timestamp: Date.now(),
-      };
-      localStorage.setItem(PROGRESS_KEY(bookUuid), JSON.stringify(progress));
     },
     [bookUuid]
   );
@@ -315,89 +328,76 @@ function AppV2({ bookUuid, onBackToShelf }: AppV2Props) {
       }
     };
 
-    const loadCompletion = async () => {
-      try {
-        const response = await fetchApi(`/api/book/${bookUuid}/progress`);
-        const data = await response.json();
-        if (data.progress?.is_completed) {
-          setIsCompleted(true);
-        }
-      } catch (err) {
-        console.error('Error fetching completion status:', err);
-      }
-    };
+    loadChapters();
+  }, [bookUuid]);
 
+  useEffect(() => {
+    if (!isOwner) return;
+    let active = true;
     const loadShareStatus = async () => {
       try {
         const response = await fetchApi(`/api/book/${bookUuid}/share`);
         const data = (await response.json()) as { token: string | null };
-        setShareToken(data.token);
-      } catch (err) {
-        // Not owner or not logged in — ignore
-      }
-    };
-
-    // Fetch book metadata to know the owner and language pair
-    const loadBookMeta = async () => {
-      try {
-        const response = await fetchApi('/api/books');
-        const books = (await response.json()) as Array<{
-          uuid: string;
-          user_id: number | null;
-          language_pair?: string | null;
-        }>;
-        const book = books.find((b: any) => b.uuid === bookUuid);
-        if (book) {
-          setBookOwnerId(book.user_id);
-          setLanguagePair(book.language_pair ?? undefined);
-        }
+        if (active) setShareToken(data.token);
       } catch {
-        // ignore
+        // A share link is optional.
       }
     };
-
-    loadChapters();
-    loadCompletion();
-    loadShareStatus();
-    loadBookMeta();
-  }, [bookUuid]);
+    void loadShareStatus();
+    return () => {
+      active = false;
+    };
+  }, [bookUuid, isOwner]);
 
   // Fetch a chapter payload with an in-memory cache so repeat/adjacent
   // navigation is instant. On miss, hits the API and caches the result.
-  const fetchChapterData = async (
-    chapterNumber: number
-  ): Promise<ChapterContent> => {
-    const cached = chapterCacheRef.current.get(chapterNumber);
-    if (cached) return cached;
-    const response = await fetchWithRetry(
-      `/api/v2/book/${bookUuid}/chapter/${chapterNumber}`
-    );
-    if (response.status === 404) throw new BookNotFoundError();
-    if (!response.ok) {
-      throw new Error(`HTTP error! status: ${response.status}`);
-    }
-    const data = (await response.json()) as ChapterContent;
-    chapterCacheRef.current.set(chapterNumber, data);
-    return data;
-  };
+  const fetchChapterData = useCallback(
+    async (chapterNumber: number): Promise<ChapterContent> => {
+      const cached = chapterCacheRef.current.get(chapterNumber);
+      if (cached) return cached;
+      const response = await fetchWithRetry(
+        `/api/v2/book/${bookUuid}/chapter/${chapterNumber}`
+      );
+      if (response.status === 404) throw new BookNotFoundError();
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+      const data = (await response.json()) as ChapterContent;
+      chapterCacheRef.current.set(chapterNumber, data);
+      return data;
+    },
+    [bookUuid]
+  );
 
-  // Background-prefetch a chapter with no loading UI, ignoring failures.
-  const prefetchChapter = (chapterNumber: number) => {
-    if (chapterNumber < 1) return;
-    if (chapters.length > 0 && chapterNumber > chapters.length) return;
-    if (chapterCacheRef.current.has(chapterNumber)) return;
+  // Schedule only real neighbors, after the chapter list and the current
+  // page are ready. Don't start more requests after closing the book.
+  useEffect(() => {
+    if (!chapterContent || !chapters.length) return;
     const run = () => {
-      fetchChapterData(chapterNumber).catch(() => {});
+      if (document.hidden) return;
+      for (const n of [currentChapter - 1, currentChapter + 1]) {
+        if (n >= 1 && n <= chapters.length) {
+          fetchChapterData(n).catch(() => {});
+        }
+      }
     };
-    const w = window as Window & {
-      requestIdleCallback?: (cb: () => void) => void;
-    };
-    if (typeof w.requestIdleCallback === 'function') w.requestIdleCallback(run);
-    else setTimeout(run, 200);
-  };
+    if (
+      typeof window.requestIdleCallback === 'function' &&
+      typeof window.cancelIdleCallback === 'function'
+    ) {
+      const id = window.requestIdleCallback(run);
+      return () => window.cancelIdleCallback(id);
+    }
+    const timer = window.setTimeout(run, 200);
+    return () => window.clearTimeout(timer);
+  }, [chapterContent, currentChapter, chapters.length, fetchChapterData]);
 
   // Load chapter content
-  const loadChapter = async (chapterNumber: number, scrollToXpath?: string) => {
+  const loadChapter = async (
+    chapterNumber: number,
+    scrollToXpath?: string,
+    preload?: Promise<ChapterContent>
+  ) => {
     // Cancel any pending progress save from the previous chapter
     // to prevent stale chapter data from overwriting the new chapter
     if (progressTimerRef.current) {
@@ -409,7 +409,7 @@ function AppV2({ bookUuid, onBackToShelf }: AppV2Props) {
     // this is what makes the page-turn animation feel instant.
     if (!cacheHit) setLoading(true);
     try {
-      const data = await fetchChapterData(chapterNumber);
+      const data = await (preload ?? fetchChapterData(chapterNumber));
       // The server clamps stale chapter numbers (e.g. a cached position from
       // before a chapter-structure repair) to the nearest valid chapter and
       // reports the real number — adopt it so state and saved progress
@@ -418,13 +418,11 @@ function AppV2({ bookUuid, onBackToShelf }: AppV2Props) {
       if (actualChapter !== chapterNumber) {
         chapterCacheRef.current.set(actualChapter, data);
       }
+      currentXpathRef.current = scrollToXpath;
       setChapterContent(data);
       setCurrentChapter(actualChapter);
       hasLoadedChapterRef.current = true;
       chapterNumber = actualChapter;
-      // Warm the cache for adjacent chapters so the next click is also instant.
-      prefetchChapter(chapterNumber - 1);
-      prefetchChapter(chapterNumber + 1);
 
       // Save the new chapter to the account (retried until it lands)
       // Use PUT progress endpoint to avoid resetting completion status
@@ -482,34 +480,57 @@ function AppV2({ bookUuid, onBackToShelf }: AppV2Props) {
     }
   };
 
-  // Initial chapter load — merge cloud progress, then load
+  // Start the last local chapter alongside the account progress request.
+  // Wait for the merge before rendering or saving either position.
   useEffect(() => {
+    let active = true;
     const init = async () => {
-      const merged = await fetchAndMergeProgress(bookUuid);
-      initialProgress.current = merged;
-
-      // If cloud had a different chapter/xpath, update state before loading
-      if (merged.chapter !== currentChapter || merged.xpath !== targetXpath) {
-        setCurrentChapter(merged.chapter);
-        setTargetXpath(merged.xpath);
+      const local = initialProgress;
+      const preload = local.timestamp
+        ? fetchChapterData(local.chapter)
+        : undefined;
+      // The cloud may pick another chapter, leaving this promise unused.
+      preload?.catch(() => {});
+      const { merged, source, completed } = await fetchAndMergeProgress(
+        bookUuid,
+        local
+      );
+      if (!active) return;
+      if (source === 'cloud') {
+        try {
+          localStorage.setItem(PROGRESS_KEY(bookUuid), JSON.stringify(merged));
+        } catch {
+          // A blocked local cache doesn't invalidate the cloud position.
+        }
       }
+      setIsCompleted(completed);
+      setCurrentChapter(merged.chapter);
+      setTargetXpath(merged.xpath);
       setInitialShowOriginal(merged.showOriginal);
-
-      await loadChapter(merged.chapter, merged.xpath);
+      await loadChapter(
+        merged.chapter,
+        merged.xpath,
+        merged.chapter === local.chapter ? preload : undefined
+      );
     };
-    init();
-  }, [bookUuid]);
+    void init();
+    return () => {
+      active = false;
+    };
+  }, [bookUuid, initialProgress]);
 
   // Flush current reading position to localStorage AND backend on page exit or tab hide
   useEffect(() => {
+    let flushed = false;
     const flushProgress = () => {
       // A session that never successfully displayed a chapter has nothing
       // trustworthy to save — beaconing here would overwrite good cloud
       // progress with a stale/broken position (seen after a chapter
       // renumbering: the error page's unload beacon kept restoring the
       // dead chapter number).
-      if (!hasLoadedChapterRef.current) return;
+      if (flushed || !hasLoadedChapterRef.current) return;
       if (currentXpathRef.current) {
+        flushed = true;
         saveProgress(currentChapter, currentXpathRef.current);
 
         // Also flush to backend using sendBeacon for reliability
@@ -528,24 +549,28 @@ function AppV2({ bookUuid, onBackToShelf }: AppV2Props) {
       }
     };
 
-    const handleBeforeUnload = () => flushProgress();
+    // Mobile browsers can fire both events for one suspension, in either order.
+    const reset = () => {
+      flushed = false;
+    };
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') flushProgress();
+      else reset();
     };
 
-    window.addEventListener('beforeunload', handleBeforeUnload);
+    window.addEventListener('pagehide', flushProgress);
+    window.addEventListener('pageshow', reset);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
-      window.removeEventListener('beforeunload', handleBeforeUnload);
+      window.removeEventListener('pagehide', flushProgress);
+      window.removeEventListener('pageshow', reset);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (progressTimerRef.current) {
         clearTimeout(progressTimerRef.current);
       }
     };
   }, [currentChapter, saveProgress, bookUuid, chapters]);
-
-  const isOwner = !!(user && bookOwnerId && user.id === bookOwnerId);
 
   const handleShare = useCallback(async () => {
     const response = await fetch(`/api/book/${bookUuid}/share`, {
@@ -675,7 +700,7 @@ function AppV2({ bookUuid, onBackToShelf }: AppV2Props) {
         onLoadChapter={handleLoadChapter}
         isLoading={loading}
         bookUuid={bookUuid}
-        languagePair={languagePair}
+        languagePair={chapterContent.languagePair ?? undefined}
         onBackToShelf={onBackToShelf}
         // Reading status is per account; signed out there is nothing to save.
         onMarkComplete={user ? handleMarkComplete : undefined}

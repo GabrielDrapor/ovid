@@ -1,134 +1,147 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import BookShelf from './components/BookShelf';
 import AppV2 from './AppV2';
 import SharedBookView from './components/SharedBookView';
 import ErrorBoundary from './components/ErrorBoundary';
-import { UserProvider } from './contexts/UserContext';
+import ReaderStatus from './components/ReaderStatus';
+import { UserProvider, useUser } from './contexts/UserContext';
 import { useI18n } from './i18n';
+import { forgetBook, launchBook, type LastBook } from './utils/pwa-resume';
 import './App.css';
 
-function App() {
+type Route =
+  | { kind: 'shelf' }
+  | { kind: 'shared'; token: string }
+  | { kind: 'book'; uuid: string; resumed?: boolean }
+  | { kind: 'resume'; book: LastBook }
+  | { kind: 'unknown' };
+
+function currentRoute(): Route {
+  const path = window.location.pathname;
+  if (path === '/') return { kind: 'shelf' };
+  const shared = path.match(/^\/shared\/([^/]+)$/);
+  if (shared) return { kind: 'shared', token: shared[1] };
+  const book = path.match(/^\/(?:v2\/)?book\/([^/]+)$/);
+  if (book) return { kind: 'book', uuid: book[1] };
+  return { kind: 'unknown' };
+}
+
+// Only the initial bare Home Screen launch may resume. Confirm the account
+// before putting a saved book in history or requesting its contents.
+function ResumeReader({
+  book,
+  onResolve,
+}: {
+  book: LastBook;
+  onResolve: (uuid: string | null) => void;
+}) {
+  const { user, loading, authUnavailable, refreshUser } = useUser();
   const { t } = useI18n();
-  const [bookUuid, setBookUuid] = useState<string | null>(null);
-  const [shareToken, setShareToken] = useState<string | null>(null);
-  const [showBookShelf, setShowBookShelf] = useState(false);
-  // Once opened, the shelf stays mounted while a book is open (hidden, with
-  // its 3D loop paused), so going back to it doesn't load it all again.
-  const [shelfOpened, setShelfOpened] = useState(false);
   useEffect(() => {
-    if (showBookShelf) setShelfOpened(true);
-  }, [showBookShelf]);
-  const [error, setError] = useState<string | null>(null);
-
-  // Sync state from URL
-  const syncFromUrl = () => {
-    const path = window.location.pathname;
-
-    // Root path: /
-    if (path === '/' || path === '') {
-      setShowBookShelf(true);
-      setBookUuid(null);
-      setShareToken(null);
-      setError(null);
-      return;
+    if (!loading && !authUnavailable) {
+      onResolve((user?.id ?? null) === book.userId ? book.uuid : null);
     }
+  }, [user, loading, authUnavailable, book, onResolve]);
 
-    // Shared book path: /shared/:token
-    const sharedMatch = path.match(/^\/shared\/([^\/]+)$/);
-    if (sharedMatch) {
-      setShareToken(sharedMatch[1]);
-      setBookUuid(null);
-      setShowBookShelf(false);
-      setError(null);
-      return;
+  if (!authUnavailable)
+    return <ReaderStatus>{t.book.loadingContent}</ReaderStatus>;
+  return (
+    <ReaderStatus
+      title={t.pwa.checkAccountFailed}
+      actions={
+        <>
+          <button
+            className="reader-status-btn reader-status-btn-primary"
+            onClick={refreshUser}
+          >
+            {t.errors.tryAgain}
+          </button>
+          <button className="reader-status-btn" onClick={() => onResolve(null)}>
+            {t.reader.backToShelf}
+          </button>
+        </>
+      }
+    >
+      {t.book.loadFailedMessage}
+    </ReaderStatus>
+  );
+}
+
+function App() {
+  const [route, setRoute] = useState<Route>(() => {
+    const book = launchBook();
+    return book ? { kind: 'resume', book } : currentRoute();
+  });
+  // Keep an existing shelf mounted behind the reader, but skip the whole
+  // shelf (including WebGL and artwork) on a direct or resumed book launch.
+  const [shelfOpened, setShelfOpened] = useState(route.kind === 'shelf');
+
+  const syncFromUrl = useCallback(() => {
+    const next = currentRoute();
+    if (next.kind === 'shelf') {
+      forgetBook();
+      setShelfOpened(true);
     }
-
-    // Book path: /book/:uuid or /v2/book/:uuid (all use V2 reader now)
-    const match = path.match(/^\/(?:v2\/)?book\/([^\/]+)$/);
-    if (match) {
-      const uuid = match[1];
-      setBookUuid(uuid);
-      setShareToken(null);
-      setShowBookShelf(false);
-      setError(null);
-      return;
-    }
-
-    // Unknown URL — redirect to home
-    window.location.replace('/');
-    return;
-  };
-
-  // Initial load and event listeners
-  useEffect(() => {
-    syncFromUrl();
-
-    const handlePopState = () => syncFromUrl();
-    window.addEventListener('popstate', handlePopState);
-
-    return () => {
-      window.removeEventListener('popstate', handlePopState);
-    };
+    setRoute(next);
   }, []);
 
-  const handleSelectBook = (uuid: string) => {
-    // Navigation: clean URL with just the book UUID
-    // Reading progress (chapter/xpath) is restored from localStorage by AppV2
+  useEffect(() => {
+    window.addEventListener('popstate', syncFromUrl);
+    return () => window.removeEventListener('popstate', syncFromUrl);
+  }, [syncFromUrl]);
+
+  useEffect(() => {
+    if (route.kind === 'unknown') window.location.replace('/');
+  }, [route.kind]);
+
+  const openBook = useCallback((uuid: string | null, resumed = false) => {
+    if (!uuid) {
+      forgetBook();
+      setShelfOpened(true);
+      setRoute({ kind: 'shelf' });
+      return;
+    }
     window.history.pushState({}, '', `/book/${uuid}`);
+    setRoute({ kind: 'book', uuid, resumed });
+  }, []);
 
-    // Manually trigger sync because pushState doesn't fire popstate
-    syncFromUrl();
-  };
-
-  const handleBackToShelf = () => {
+  const resolveLaunch = useCallback(
+    (uuid: string | null) => openBook(uuid, true),
+    [openBook]
+  );
+  const backToShelf = useCallback(() => {
     window.history.pushState({}, '', '/');
     syncFromUrl();
-  };
+  }, [syncFromUrl]);
 
-  // Shared book view (no auth needed)
-  if (shareToken) {
+  if (route.kind === 'shared') {
     return (
       <ErrorBoundary>
-        <SharedBookView shareToken={shareToken} />
+        <SharedBookView shareToken={route.token} />
       </ErrorBoundary>
     );
   }
+  if (route.kind === 'unknown') return null;
 
-  // Error state
-  if (error) {
-    return (
-      <ErrorBoundary>
-        <div className="App">
-          <div style={{ textAlign: 'center', padding: '50px' }}>
-            <div>{t.common.error(error)}</div>
-            <button
-              onClick={() => {
-                window.history.pushState({}, '', '/');
-                syncFromUrl();
-              }}
-            >
-              {t.common.goHome}
-            </button>
-          </div>
-        </div>
-      </ErrorBoundary>
-    );
-  }
-
-  // The shelf and the reader share one UserProvider, so sign-in state and
-  // credits aren't fetched again on every switch.
-  const reading = !showBookShelf && bookUuid !== null;
-  if (!showBookShelf && !shelfOpened && !reading) return null;
+  const onShelf = route.kind === 'shelf';
   return (
     <ErrorBoundary>
       <UserProvider>
-        {(showBookShelf || shelfOpened) && (
-          <div className={showBookShelf ? 'App' : 'App App-shelf-away'}>
-            <BookShelf onSelectBook={handleSelectBook} active={showBookShelf} />
+        {route.kind === 'resume' && (
+          <ResumeReader book={route.book} onResolve={resolveLaunch} />
+        )}
+        {(onShelf || shelfOpened) && (
+          <div className={onShelf ? 'App' : 'App App-shelf-away'}>
+            <BookShelf onSelectBook={openBook} active={onShelf} />
           </div>
         )}
-        {reading && (
-          <AppV2 bookUuid={bookUuid} onBackToShelf={handleBackToShelf} />
+        {route.kind === 'book' && (
+          <AppV2
+            key={route.uuid}
+            bookUuid={route.uuid}
+            onBackToShelf={backToShelf}
+            resumed={route.resumed}
+          />
         )}
       </UserProvider>
     </ErrorBoundary>

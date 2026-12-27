@@ -277,6 +277,8 @@ export const en = {
   },
 
   pwa: {
+    checkAccountFailed: "Couldn't check your sign-in",
+    retryAccount: 'Retry connection',
     newVersion: 'A new version is available',
     refresh: 'Refresh',
     updating: 'Updating…',

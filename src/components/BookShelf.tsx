@@ -9,6 +9,7 @@ import React, {
 import { SUPPORTED_LANGUAGES } from '../utils/translator';
 import { useI18n } from '../i18n';
 import { useUser } from '../contexts/UserContext';
+import { parseCloudTimestamp } from '../utils/reading-progress';
 import { ApiError, fetchApi, parseApiError } from '../utils/api';
 import {
   Book,
@@ -126,7 +127,12 @@ function hasCompleteArtwork(book: Book): boolean {
 // cover/spine renders with fallback art and stays readable. isArtworkPending
 // only drives the time-bounded artwork refresh in pollProcessingBooks.
 function isArtworkPending(book: Book): boolean {
-  return book.status !== 'error' && !hasCompleteArtwork(book);
+  if (book.status === 'error' || hasCompleteArtwork(book)) return false;
+  if (isBookImportPending(book)) return true;
+  // A book that has lacked artwork for days won't get it by polling the
+  // entire library for another two minutes on every launch.
+  const updated = parseCloudTimestamp(book.updated_at);
+  return !updated || Date.now() - updated < ARTWORK_REFRESH_WINDOW_MS;
 }
 
 function isBookImportPending(book: Book): boolean {
@@ -287,6 +293,8 @@ const BookShelf: React.FC<BookShelfProps> = ({
   const {
     user,
     loading: userLoading,
+    authUnavailable,
+    refreshUser,
     login,
     logout,
     credits,
@@ -504,72 +512,111 @@ const BookShelf: React.FC<BookShelfProps> = ({
     []
   );
 
-  // `quiet`: a background refresh. If it fails, the shelf already on
-  // screen stays instead of turning into the error page.
-  const fetchBooks = async ({ quiet = false } = {}) => {
-    try {
-      const response = await fetch('/api/v2/books');
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
-      }
-      const booksData = await response.json();
-      const booksList = Array.isArray(booksData) ? (booksData as Book[]) : [];
-      setBooks(booksList);
+  const lastArtworkRefreshRef = useRef(0);
+  const shelfRequest = useRef(0);
+  // Both endpoints authenticate from the cookie, so neither needs to wait
+  // for /auth/me. Keep the previous slots on a transient refresh failure.
+  const fetchBooks = useCallback(
+    async ({ quiet = false } = {}) => {
+      const request = ++shelfRequest.current;
       try {
-        const slotsResponse = await fetch('/api/shelf-slots');
-        if (slotsResponse.ok) {
-          const slotsData = await slotsResponse.json();
-          setShelfSlots(Array.isArray(slotsData) ? slotsData : []);
-        }
-      } catch {
-        setShelfSlots([]);
-      }
-      if (booksData.length > 0 && !hoveredBook) {
-        setHoveredBook(booksData[0]);
-      }
-      setLoading(false);
+        const [list, slots] = await Promise.all([
+          fetch('/api/v2/books').then((response) => {
+            if (!response.ok)
+              throw new Error(`HTTP error! status: ${response.status}`);
+            return response.json();
+          }),
+          fetch('/api/shelf-slots')
+            .then((response) => (response.ok ? response.json() : null))
+            .catch(() => null),
+        ]);
+        if (request !== shelfRequest.current) return;
+        const next: Book[] = Array.isArray(list) ? list : [];
+        lastArtworkRefreshRef.current = Date.now();
+        setBooks(next);
+        if (Array.isArray(slots)) setShelfSlots(slots);
+        setHoveredBook((previous) => previous ?? next[0] ?? null);
+        setError(null);
+        setLoading(false);
 
-      // Preload cover images into browser cache. crossOrigin matters: the 3D
-      // view loads these same URLs as WebGL textures in CORS mode, and a
-      // cached non-CORS response would poison those loads (all covers would
-      // silently fall back to generated art).
-      booksData.forEach((book) => {
-        if (book.book_cover_img_url) {
-          const img = new Image();
-          img.crossOrigin = 'anonymous';
-          img.src = book.book_cover_img_url;
-        }
-      });
-
-      // Fetch all progress in a single request
-      if (user && booksData.length > 0) {
-        try {
-          const progressResponse = await fetch('/api/progress');
-          if (progressResponse.ok) {
-            const data = (await progressResponse.json()) as {
-              progress: Record<string, UserBookProgress>;
-            };
-            const progressMap = new Map<string, UserBookProgress>();
-            for (const [uuid, p] of Object.entries(data.progress)) {
-              progressMap.set(uuid, p);
-            }
-            setBookProgressMap(progressMap);
+        // Three loads its own textures. Only the classic hover preview needs
+        // a separate, CORS-enabled image preload.
+        if (!webglOk) {
+          for (const book of next) {
+            if (!book.book_cover_img_url) continue;
+            const img = new Image();
+            img.crossOrigin = 'anonymous';
+            img.src = book.book_cover_img_url;
           }
-        } catch {
-          // Silently skip
         }
+      } catch (err) {
+        if (request !== shelfRequest.current || quiet) return;
+        setError(
+          err instanceof Error ? err.message : t.errors.fetchBooksFailed
+        );
+        setLoading(false);
       }
-    } catch (err) {
-      console.error('Error fetching books:', err);
-      if (quiet) return;
-      setError(err instanceof Error ? err.message : t.errors.fetchBooksFailed);
-      setLoading(false);
-    }
-  };
+    },
+    [webglOk, t.errors.fetchBooksFailed]
+  );
 
   useEffect(() => {
-    fetchBooks();
-  }, [user]);
+    void fetchBooks();
+    return () => {
+      shelfRequest.current++;
+    };
+  }, [fetchBooks]);
+
+  // The initial identity check and the first shelf fetch share a cookie.
+  // Refetch only on a subsequent login, logout or switch to another account.
+  const lastAccount = useRef<number | null>();
+  useEffect(() => {
+    if (userLoading || authUnavailable) return;
+    const next = user?.id ?? null;
+    const previous = lastAccount.current;
+    lastAccount.current = next;
+    if (previous === undefined || previous === next) return;
+    setBooks([]);
+    setShelfSlots([]);
+    setBookProgressMap(new Map());
+    setHoveredBook(null);
+    setMobileSelectedBook(null);
+    setOpenDockMenu(null);
+    setCreditsModal(null);
+    closeUploadModal();
+    setLoading(true);
+    void fetchBooks();
+  }, [user?.id, userLoading, authUnavailable, closeUploadModal, fetchBooks]);
+
+  useEffect(() => {
+    if (!active || !user?.id) return;
+    let current = true;
+    const refresh = async () => {
+      try {
+        const response = await fetchApi('/api/progress');
+        const data = (await response.json()) as {
+          progress: Record<string, UserBookProgress>;
+        };
+        if (current)
+          setBookProgressMap(new Map(Object.entries(data.progress ?? {})));
+      } catch {
+        // A missing bookmark should not block the shelf.
+      }
+    };
+    void refresh();
+    return () => {
+      current = false;
+    };
+  }, [user?.id, active]);
+
+  useEffect(() => {
+    if (!error) return;
+    const retry = () => {
+      void fetchBooks();
+    };
+    window.addEventListener('online', retry);
+    return () => window.removeEventListener('online', retry);
+  }, [error, fetchBooks]);
 
   // Back from a book: refresh in the background (reading progress, books
   // whose translation moved on) without the loading veil.
@@ -577,7 +624,7 @@ const BookShelf: React.FC<BookShelfProps> = ({
   useEffect(() => {
     if (active && !wasActiveRef.current) fetchBooks({ quiet: true });
     wasActiveRef.current = active;
-  }, [active]);
+  }, [active, fetchBooks]);
 
   useEffect(() => {
     const handleResize = () => setIsMobile(window.innerWidth <= 768);
@@ -795,7 +842,6 @@ const BookShelf: React.FC<BookShelfProps> = ({
   >(new Map());
   const translatingRef = useRef<Set<string>>(new Set());
   const lastTranslationPollRef = useRef<Map<string, number>>(new Map());
-  const lastArtworkRefreshRef = useRef(0);
   const artworkPendingSinceRef = useRef<Map<string, number>>(new Map());
   const pollProcessingBooks = useCallback(async () => {
     const booksList = Array.isArray(books) ? books : [];
@@ -869,9 +915,9 @@ const BookShelf: React.FC<BookShelfProps> = ({
       Date.now() - lastArtworkRefreshRef.current > 2800;
     if (changed || shouldRefreshArtwork) {
       if (shouldRefreshArtwork) lastArtworkRefreshRef.current = Date.now();
-      await fetchBooks();
+      await fetchBooks({ quiet: true });
     }
-  }, [books]);
+  }, [books, fetchBooks]);
 
   // Fetch initial translation progress and keep importing books fresh until
   // both translation and artwork generation have settled.
@@ -1574,7 +1620,15 @@ const BookShelf: React.FC<BookShelfProps> = ({
                     : { top: shelfPos.actionsTop, left: shelfPos.actionsLeft }
                 }
               >
-                {userLoading ? null : user ? (
+                {userLoading ? null : authUnavailable ? (
+                  <button
+                    className="shelf-signin-btn"
+                    title={t.pwa.checkAccountFailed}
+                    onClick={refreshUser}
+                  >
+                    {t.pwa.retryAccount}
+                  </button>
+                ) : user ? (
                   <div className="shelf-menu-wrapper">
                     <button
                       className="shelf-avatar-btn"
@@ -1761,7 +1815,7 @@ const BookShelf: React.FC<BookShelfProps> = ({
                     )}
                   </div>
                 )}
-                {use3D && !userLoading && (
+                {use3D && !userLoading && !authUnavailable && (
                   <button
                     type="button"
                     className={`shelf-add-btn${pickingSpot ? ' is-active' : ''}`}

@@ -16,6 +16,30 @@ function mockImages() {
 const draw = () => document.createElement('canvas');
 
 describe('shelf artwork loading', () => {
+  it('shows generated art while a requested cover downloads', () => {
+    const load = mockImages();
+    const fallback = vi.fn(draw);
+    const { result, rerender } = renderHook(
+      (visible) =>
+        useArtTexture(
+          visible ? 'cover.png' : null,
+          visible ? fallback : draw,
+          fallback
+        ),
+      { initialProps: false }
+    );
+    expect(load).not.toHaveBeenCalled();
+    expect(fallback).not.toHaveBeenCalled();
+    rerender(true);
+    expect(load).toHaveBeenCalledOnce();
+    expect(fallback).toHaveBeenCalledOnce();
+    expect(result.current.ready).toBe(false);
+    const texture = new THREE.Texture(new Image());
+    act(() => load.mock.calls[0][1]!(texture));
+    expect(result.current.texture).toBe(texture);
+    expect(result.current.ready).toBe(true);
+  });
+
   it('draws missing art immediately and disposes its texture on unmount', () => {
     const load = mockImages();
     const { result, unmount } = renderHook(() => useArtTexture(null, draw));
