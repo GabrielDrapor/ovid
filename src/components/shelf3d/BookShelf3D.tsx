@@ -66,7 +66,7 @@ import {
   type ShelfStructure,
 } from './shelfThemes';
 import { Icon } from '../Icon';
-import { useArtTexture } from './useArtTexture';
+import { makePlainCanvas, useArtTexture } from './useArtTexture';
 import { useChaptersAvailable } from './useChaptersAvailable';
 import './BookShelf3D.css';
 
@@ -625,7 +625,16 @@ function BookMesh({
     () => makeCoverCanvas(lettering, binding),
     [lettering, binding]
   );
-  const cover = useArtTexture(book.book_cover_img_url, drawCover);
+  // A resting book only exposes its cloth edge. Load the full cover the
+  // first time it comes forward, and keep it through the return animation.
+  const [coverRequested, setCoverRequested] = useState(false);
+  const drawCloth = useCallback(() => makePlainCanvas(binding.bg), [binding]);
+  const showCover = coverRequested || selected || isRecent;
+  const cover = useArtTexture(
+    showCover ? book.book_cover_img_url : null,
+    showCover ? drawCover : drawCloth,
+    drawCover
+  );
   const processingSpineTex = useMemo(() => {
     if (!processing) return null;
     const tex = new THREE.CanvasTexture(
@@ -652,11 +661,10 @@ function BookMesh({
   useEffect(() => () => processingCoverTex?.dispose(), [processingCoverTex]);
   const effectiveSpineTex = processingSpineTex ?? spine.texture;
   const effectiveCoverTex = processingCoverTex ?? cover.texture;
-  const artReady = processing || (spine.ready && cover.ready);
-  const hasArtUrl = !!(book.book_spine_img_url || book.book_cover_img_url);
+  const artReady = processing || spine.ready;
   useEffect(() => {
-    if (hasArtUrl && artReady) onArtReady(uuid);
-  }, [hasArtUrl, artReady, uuid, onArtReady]);
+    if (book.book_spine_img_url && artReady) onArtReady(uuid);
+  }, [book.book_spine_img_url, artReady, uuid, onArtReady]);
   const effectiveCloth = processing ? '#5f5a52' : binding.bg;
   const pagesTex = useMemo(() => {
     const t = new THREE.CanvasTexture(makePageEdgesCanvas(effectiveCloth));
@@ -887,6 +895,7 @@ function BookMesh({
         justDragged.current = false;
         return;
       }
+      setCoverRequested(true);
       onSelect(book.uuid);
     },
     [book.uuid, onSelect, dragDist]
@@ -913,6 +922,9 @@ function BookMesh({
         onPointerCancel={finishDrag}
         onPointerOver={(e) => {
           e.stopPropagation();
+          // Swiping across a row on a phone shouldn't fetch the whole row.
+          if (!anySelected && e.pointerType !== 'touch')
+            setCoverRequested(true);
           setHovered(true);
         }}
         onPointerOut={() => setHovered(false)}
@@ -2025,10 +2037,9 @@ const BookShelf3D: React.FC<BookShelf3DProps> = ({
     if (ok) setEditingLabel(null);
   }, [editingLabel, onSaveSlotLabel, labelDraft, savingLabel]);
 
-  // Track how many books with image URLs have finished loading.
-  const booksWithUrls = useMemo(
-    () =>
-      books.filter((b) => b.book_spine_img_url || b.book_cover_img_url).length,
+  // Only the spines are visible while the books are on the shelf.
+  const spinesWithUrls = useMemo(
+    () => books.filter((b) => b.book_spine_img_url).length,
     [books]
   );
   const [readyCount, setReadyCount] = useState(0);
@@ -2038,7 +2049,7 @@ const BookShelf3D: React.FC<BookShelf3DProps> = ({
     readySet.current.add(uuid);
     setReadyCount(readySet.current.size);
   }, []);
-  const allArtReady = booksWithUrls === 0 || readyCount >= booksWithUrls;
+  const allArtReady = readyCount >= spinesWithUrls;
 
   // The loading veil blocks interaction until every spine has settled, but
   // only for the initial reveal — art streaming in later (fresh uploads,
@@ -2058,7 +2069,7 @@ const BookShelf3D: React.FC<BookShelf3DProps> = ({
       setRevealed(true);
       return;
     }
-    const t = setTimeout(() => setRevealed(true), 10000);
+    const t = setTimeout(() => setRevealed(true), 1500);
     return () => clearTimeout(t);
   }, [allArtReady, loading, revealed]);
 

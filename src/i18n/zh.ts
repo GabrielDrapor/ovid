@@ -263,6 +263,8 @@ export const zh: Messages = {
   },
 
   pwa: {
+    checkAccountFailed: '暂时无法确认登录状态',
+    retryAccount: '重新连接',
     newVersion: '新版本可用',
     refresh: '刷新',
     updating: '更新中…',

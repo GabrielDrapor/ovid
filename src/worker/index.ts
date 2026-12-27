@@ -1028,6 +1028,8 @@ export default {
               title: chapterData.book.title,
               originalTitle: chapterData.book.original_title,
               author: chapterData.book.author,
+              ownerId: chapterData.book.user_id,
+              languagePair: chapterData.book.language_pair,
               styles: chapterData.book.styles,
               currentChapter: chapterNumber,
               chapterInfo: {

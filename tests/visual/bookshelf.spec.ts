@@ -71,6 +71,9 @@ const disableWebGL = () => {
 
 test.describe('Bookshelf Visual Regression', () => {
   test.beforeEach(async ({ page }) => {
+    await page.route('**/api/auth/me', (route) =>
+      route.fulfill({ json: { user: null } })
+    );
     // Mock the books API
     await page.route('**/api/v2/books', (route) => {
       route.fulfill({

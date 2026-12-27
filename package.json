@@ -9,7 +9,7 @@
     "test:watch": "vitest",
     "test:visual": "playwright test",
     "test:visual:update": "playwright test --update-snapshots",
-    "build": "SKIP_PREFLIGHT_CHECK=true react-scripts build",
+    "build": "SKIP_PREFLIGHT_CHECK=true react-scripts build && node scripts/build-sw.mjs",
     "dev": "wrangler dev --ip 0.0.0.0 --port 8787 --config wrangler.toml",
     "dev:remote": "wrangler dev --remote --config wrangler.toml",
     "convert-epub": "ts-node src/cli/convert-epub.ts",

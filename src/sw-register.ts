@@ -83,22 +83,32 @@ export function registerServiceWorker(): void {
   }
 
   window.addEventListener('load', () => {
-    let reloading = false;
+    let refreshRequested = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (reloading) return;
-      reloading = true;
+      // clients.claim() fires this on the first install too. Never interrupt
+      // a reader because this or another window acquired a controller.
+      if (!refreshRequested) return;
+      refreshRequested = false;
       window.location.reload();
     });
 
     navigator.serviceWorker
-      .register('/sw.js')
+      .register('/sw.js', { updateViaCache: 'none' })
       .then((reg) => {
         const promote = (worker: ServiceWorker | null) => {
           if (!worker) return;
           // Only prompt for an UPDATE (a controller already exists) — the very
           // first install shouldn't nag the user.
           if (!navigator.serviceWorker.controller) return;
-          showUpdateToast(() => worker.postMessage({ type: 'SKIP_WAITING' }));
+          showUpdateToast(() => {
+            if (!reg.waiting) {
+              // Another window already activated this build.
+              window.location.reload();
+              return;
+            }
+            refreshRequested = true;
+            reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+          });
         };
 
         if (reg.waiting) promote(reg.waiting);

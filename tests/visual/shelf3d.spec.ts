@@ -4,6 +4,12 @@ import { test, expect } from '@playwright/test';
 // Keep this local to these tests so the classic 2D snapshots render as usual.
 test.use({ launchOptions: { args: ['--use-angle=swiftshader'] } });
 
+test.beforeEach(async ({ page }) => {
+  await page.route('**/api/auth/me', (route) =>
+    route.fulfill({ json: { user: null } })
+  );
+});
+
 const book = {
   id: 1,
   uuid: 'test-book-1',
@@ -19,16 +25,32 @@ const book = {
   updated_at: '2025-01-01',
 };
 
-test('3d closet view renders a WebGL canvas by default', async ({ page }) => {
+test('the default 3D shelf opens before downloading hidden covers', async ({
+  page,
+}) => {
+  test.slow();
   await page.route('**/api/v2/books', (route) =>
-    route.fulfill({ json: [book] })
+    route.fulfill({
+      json: [{ ...book, book_cover_img_url: '/deferred-cover.svg' }],
+    })
   );
+  let covers = 0;
+  await page.route('**/deferred-cover.svg', (route) => {
+    covers++;
+    return route.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="150"><rect width="100" height="150" fill="gold"/></svg>',
+    });
+  });
   await page.goto('/');
 
-  // The closet is lazy-loaded; wait for its canvas to appear.
-  await expect(page.locator('.closet3d-root canvas')).toBeVisible({
-    timeout: 15000,
-  });
+  const canvas = page.locator('.closet3d-root canvas');
+  await expect(canvas).toBeVisible({ timeout: 15000 });
+  await page.locator('.closet3d-blur-clear').waitFor({ state: 'attached' });
+  expect(covers).toBe(0);
+  await canvas.click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await expect.poll(() => covers).toBe(1);
 });
 
 test('a book with a failed spine and no cover opens with generated art', async ({
@@ -61,14 +83,17 @@ test('a book with a failed spine and no cover opens with generated art', async (
   await expect(
     page.getByRole('dialog').getByRole('heading', { name: book.original_title })
   ).toBeVisible();
-  const lettering = await page.evaluate(() => Reflect.get(window, 'lettering'));
-  expect(lettering).toEqual(
-    expect.arrayContaining([
-      'FR·ZH',
-      'SAINT-EXUPÉRY',
-      'FR → ZH',
-      book.author,
-      book.original_title,
-    ])
-  );
+  // The info panel and WebGL scene commit independently. Wait for both the
+  // spine and the on-demand cover to have actually been painted.
+  await expect
+    .poll(() => page.evaluate(() => Reflect.get(window, 'lettering')))
+    .toEqual(
+      expect.arrayContaining([
+        'FR·ZH',
+        'SAINT-EXUPÉRY',
+        'FR → ZH',
+        book.author,
+        book.original_title,
+      ])
+    );
 });

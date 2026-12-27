@@ -1,81 +1,81 @@
-/*
- * Ovid service worker — deliberately conservative.
- *
- * - Never touches /api/* (auth, book data, credits) or cross-origin requests
- *   (R2 cover assets, Google Fonts) — those manage their own freshness.
- * - Navigations: network-first, falling back to the cached app shell offline,
- *   so a deploy is always picked up online.
- * - Hashed build assets (/static/*): cache-first — filenames change per build,
- *   so cached entries can never go stale.
- */
-const VERSION = 'v1';
-const CACHE = `ovid-${VERSION}`;
-const SHELL = '/index.html';
+// scripts/build-sw.mjs supplies the hashed CSS and JS for this release.
+// Only public shell files belong in this cache. Never store API responses,
+// book content, account data or the URL of a shared book.
+const { version, assets } = self.ovidBuild;
+const CACHE = `ovid-shell-${version}`;
+const SHELL = '/';
+
+async function install() {
+  // addAll is atomic. Keep the current worker if a new chunk failed to load.
+  // Unknown assets can redirect to the SPA. Never cache HTML as a script.
+  const files = [SHELL, ...assets].map(
+    (url) =>
+      new Request(url, {
+        redirect: 'error',
+        cache: url === SHELL ? 'reload' : 'default',
+      })
+  );
+  const cache = await caches.open(CACHE);
+  try {
+    await cache.addAll(files);
+  } catch (error) {
+    // An empty cache must not displace the last working release on activation.
+    if (!(await cache.match(SHELL))) await caches.delete(CACHE);
+    throw error;
+  }
+}
 
 self.addEventListener('install', (event) => {
-  // Note: we do NOT skipWaiting() here. A new SW stays in "waiting" until the
-  // app asks it to activate (see the SKIP_WAITING message) — that powers the
-  // "new version available, tap to refresh" prompt.
-  event.waitUntil(caches.open(CACHE).then((c) => c.add(SHELL).catch(() => {})));
+  event.waitUntil(install());
 });
 
-// The page posts this when the user accepts an update.
 self.addEventListener('message', (event) => {
-  if (event.data && event.data.type === 'SKIP_WAITING') {
-    self.skipWaiting();
-  }
+  if (event.data?.type === 'SKIP_WAITING') event.waitUntil(self.skipWaiting());
 });
+
+async function activate() {
+  const keys = await caches.keys();
+  const old = keys.filter(
+    (key) => key !== CACHE && key.startsWith('ovid-shell-')
+  );
+  // A reader in another window may still need the previous release's lazy
+  // shelf chunks on Back. Keep one such release and always retire v1.
+  const windows = await self.clients.matchAll({ includeUncontrolled: true });
+  if (windows.length > 1) old.pop();
+  if (keys.includes('ovid-v1')) old.push('ovid-v1');
+  await Promise.all(old.map((key) => caches.delete(key)));
+  await self.clients.claim();
+}
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches
-      .keys()
-      .then((keys) =>
-        Promise.all(
-          keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))
-        )
-      )
-      .then(() => self.clients.claim())
-  );
+  event.waitUntil(activate());
 });
 
 self.addEventListener('fetch', (event) => {
   const req = event.request;
-  if (req.method !== 'GET') return;
-
   const url = new URL(req.url);
-  if (url.origin !== self.location.origin) return; // skip cross-origin
-  if (url.pathname.startsWith('/api/')) return; // never cache API / auth
+  if (req.method !== 'GET' || url.origin !== self.location.origin) return;
 
-  // Navigations: network-first, refresh the shell cache, offline fallback.
-  if (req.mode === 'navigate') {
+  // A normal Home Screen launch can start straight from disk. Keep explicit
+  // links and payment returns on the network, including their status codes.
+  const launch = req.mode === 'navigate' && url.pathname === SHELL;
+  if (!url.search && (launch || assets.includes(url.pathname))) {
     event.respondWith(
-      fetch(req)
-        .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put(SHELL, copy));
-          return res;
-        })
-        .catch(() => caches.match(SHELL))
+      caches.match(req, { cacheName: CACHE }).then((hit) => hit || fetch(req))
     );
-    return;
-  }
-
-  // Content-hashed build assets: cache-first.
-  if (url.pathname.startsWith('/static/')) {
+  } else if (
+    !url.search &&
+    /^\/static\/(js|css)\/[\w-]+\.[0-9a-f]+\.chunk\.(js|css)$/.test(
+      url.pathname
+    )
+  ) {
+    event.respondWith(caches.match(req).then((hit) => hit || fetch(req)));
+  } else if (
+    req.mode === 'navigate' &&
+    /^\/(?:v2\/)?(?:book|shared)\//.test(url.pathname)
+  ) {
     event.respondWith(
-      caches.match(req).then(
-        (cached) =>
-          cached ||
-          fetch(req).then((res) => {
-            const copy = res.clone();
-            caches.open(CACHE).then((c) => c.put(req, copy));
-            return res;
-          })
-      )
+      fetch(req).catch(() => caches.match(SHELL, { cacheName: CACHE }))
     );
-    return;
   }
-
-  // Everything else: straight to network.
 });

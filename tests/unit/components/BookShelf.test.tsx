@@ -12,14 +12,12 @@ import '@testing-library/jest-dom';
 // Mock CSS import
 vi.mock('../../../src/components/BookShelf.css', () => ({}));
 
-// Mock UserContext. The user object must keep its identity across renders:
-// BookShelf refetches the books whenever `user` changes, so a fresh object
-// per render would refetch forever.
+// The session may return a fresh profile for the same account on foreground.
 vi.mock('../../../src/contexts/UserContext', () => {
   const user = { id: 1, email: 'test@test.com', name: 'Test', picture: '' };
   return {
     useUser: () => ({
-      user,
+      user: { ...user },
       loading: false,
       login: vi.fn(),
       logout: vi.fn(),
@@ -121,6 +119,24 @@ describe('BookShelf Component', () => {
   });
 
   describe('Book filtering', () => {
+    it('loads slots in parallel and does not repoll old books with missing art', async () => {
+      setupFetch(MOCK_PUBLIC_BOOKS);
+      const BookShelf = (await import('../../../src/components/BookShelf'))
+        .default;
+      const { container, rerender } = render(
+        <BookShelf onSelectBook={vi.fn()} />
+      );
+      expect(mockFetch).toHaveBeenCalledWith('/api/v2/books');
+      expect(mockFetch).toHaveBeenCalledWith('/api/shelf-slots');
+      await waitFor(() =>
+        expect(container.querySelector('.book-spine-container')).toBeTruthy()
+      );
+      rerender(<BookShelf onSelectBook={vi.fn()} />);
+      expect(
+        mockFetch.mock.calls.filter(([path]) => path === '/api/v2/books')
+      ).toHaveLength(1);
+    });
+
     it('separates public and user books into correct rows', async () => {
       const allBooks = [...MOCK_PUBLIC_BOOKS, ...MOCK_USER_BOOKS];
       setupFetch(allBooks);

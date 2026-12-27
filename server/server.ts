@@ -66,9 +66,10 @@ function createAssetsFetcher(buildDir: string) {
             'Content-Type': MIME[ext] || 'application/octet-stream',
             'Content-Length': String(stat.size),
             // Hashed asset filenames are safe to cache; index.html is not.
-            'Cache-Control': pathname.endsWith('.html')
-              ? 'no-cache'
-              : 'public, max-age=31536000, immutable',
+            'Cache-Control':
+              pathname.endsWith('.html') || pathname === '/sw.js'
+                ? 'no-cache'
+                : 'public, max-age=31536000, immutable',
           },
         });
       } catch {
