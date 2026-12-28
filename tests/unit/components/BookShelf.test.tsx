@@ -158,6 +158,21 @@ describe('BookShelf Component', () => {
       });
     });
 
+    it.each([
+      ['zh-none', 'Import failed'],
+      ['en-zh', 'Translation failed'],
+    ])('labels the failure for %s', async (language_pair, message) => {
+      setupFetch([{ ...MOCK_USER_BOOKS[0], language_pair, status: 'error' }]);
+      const { default: BookShelf } =
+        await import('../../../src/components/BookShelf');
+      const { container } = render(<BookShelf onSelectBook={vi.fn()} />);
+      await waitFor(() =>
+        expect(container.querySelector('.book-spine-wrapper')).toBeTruthy()
+      );
+      fireEvent.mouseEnter(container.querySelector('.book-spine-wrapper')!);
+      expect(await screen.findByText(message)).toBeVisible();
+    });
+
     it('shows processing class for translating books', async () => {
       setupFetch([MOCK_PROCESSING_BOOK]);
 

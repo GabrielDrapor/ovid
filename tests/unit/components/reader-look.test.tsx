@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import fs from 'fs';
 import path from 'path';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import BilingualReaderV2, {
   TYPOGRAPHY_STEPS,
@@ -70,6 +70,60 @@ afterEach(() => {
 });
 
 describe('chapter navigation', () => {
+  it('tracks leaf positions across sibling types and resets the same XPath in a new chapter', () => {
+    vi.useFakeTimers();
+    let report: IntersectionObserverCallback;
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class extends MockIntersectionObserver {
+        constructor(callback: IntersectionObserverCallback) {
+          super();
+          report = callback;
+        }
+      }
+    );
+    try {
+      const onProgressChange = vi.fn();
+      const props = {
+        ...baseProps,
+        translations: [],
+        languagePair: 'zh-none',
+        onProgressChange,
+      };
+      const html =
+        '<section><p>One</p><h3>Title</h3><p>Two</p><p>Three</p></section>';
+      const { rerender } = render(
+        <BilingualReaderV2 {...props} rawHtml={html} />
+      );
+      const observe = (text: string) => {
+        act(() => vi.advanceTimersByTime(110));
+        const entry = { target: screen.getByText(text), isIntersecting: true };
+        report(
+          [entry as IntersectionObserverEntry],
+          {} as IntersectionObserver
+        );
+        act(() => vi.advanceTimersByTime(1000));
+      };
+      observe('Two');
+      expect(onProgressChange).toHaveBeenCalledWith(
+        '/body[1]/section[1]/p[2]',
+        2 / 3
+      );
+      rerender(
+        <BilingualReaderV2
+          {...props}
+          currentChapter={3}
+          rawHtml={html.replace('Two', 'Next')}
+        />
+      );
+      observe('Next');
+      expect(onProgressChange).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   // The ↶ / ↷ arrows stay as they are for now (UX review item 6 is on hold).
   it('loads the next chapter from the arrow at the end', () => {
     const onLoadChapter = vi.fn();

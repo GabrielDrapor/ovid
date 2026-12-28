@@ -98,8 +98,15 @@ async function runMigrations(env: Env): Promise<void> {
     const runMigration = async (name: string, sql: string) => {
       const done = await env.DB.prepare(`SELECT 1 FROM _migrations WHERE name = ?`).bind(name).first();
       if (!done) {
-        await env.DB.prepare(sql).run().catch(() => {});
-        await env.DB.prepare(`INSERT INTO _migrations (name) VALUES (?)`).bind(name).run();
+        // A base schema or another isolate may have already added a column.
+        // Don't mark failed DDL as complete: search depends on the parts
+        // table being present, and the next request can retry a transient error.
+        try {
+          await env.DB.prepare(sql).run();
+        } catch (err) {
+          if (!/^\s*ALTER TABLE/i.test(sql) || !/duplicate column name/i.test(String(err))) throw err;
+        }
+        await env.DB.prepare(`INSERT OR IGNORE INTO _migrations (name) VALUES (?)`).bind(name).run();
       }
     };
     await runMigration('books_v2_user_id', 'ALTER TABLE books_v2 ADD COLUMN user_id INTEGER');
@@ -244,6 +251,13 @@ async function runMigrations(env: Env): Promise<void> {
     await runMigration('login_codes_abuse_index', 'CREATE INDEX IF NOT EXISTS idx_login_codes_abuse ON login_codes(abuse_key, created_at)');
     await runMigration('login_codes_ip', 'ALTER TABLE login_codes ADD COLUMN ip TEXT');
     await runMigration('login_codes_ip_index', 'CREATE INDEX IF NOT EXISTS idx_login_codes_ip ON login_codes(ip, created_at)');
+    await runMigration('original_chapter_parts', `CREATE TABLE IF NOT EXISTS original_chapter_parts (
+      chapter_id INTEGER NOT NULL REFERENCES chapters_v2(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK (kind IN ('html', 'search')),
+      part_index INTEGER NOT NULL,
+      content TEXT NOT NULL,
+      PRIMARY KEY (chapter_id, kind, part_index)
+    )`);
 }
 
 // One in-flight migration run per isolate: concurrent requests on a fresh

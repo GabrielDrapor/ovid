@@ -17,6 +17,7 @@ import {
 } from './title-sanitizer.js';
 import { generatePreview, PREVIEW_HTML, LOGIN_HTML } from './cover-preview.js';
 import { parseBook, type BookDataV2 } from './book-parser.js';
+import { prepareOriginalChapter, saveOriginalParts } from './original-chapter.js';
 import { settleCoverGeneration } from './upload-helpers.js';
 import { calculateBookCredits, TOKENS_PER_CREDIT } from './token-counter.js';
 import { detectLanguage } from './language-detect.js';
@@ -429,17 +430,26 @@ async function processUpload(req: UploadAndParseRequest): Promise<void> {
     if (!bookRow) throw new Error('Failed to create book');
     const bookId = bookRow.id;
 
-    // Insert chapters (always store raw_html)
+    // Original-only imports can write their compact index in the same trip.
+    // Large chapters keep their chapter number and spill into ordered parts.
     const chapterRows: unknown[][] = [];
+    const overflow = new Map<number, ReturnType<typeof prepareOriginalChapter>>();
     for (const chapter of bookData.chapters) {
       const rawHtml = rewriteImgSrc(chapter.rawHtml, imgRewriteMap);
+      const original = skipTranslation
+        ? prepareOriginalChapter(rawHtml, chapter.textNodes)
+        : null;
+      if (original && (original.htmlParts.length || original.searchParts.length)) {
+        overflow.set(chapter.number, original);
+      }
       chapterRows.push([
         bookId,
         chapter.number,
         chapter.title,
         chapter.originalTitle,
-        rawHtml,
+        original ? original.html : rawHtml,
         chapter.number,
+        original?.nodes ?? null,
       ]);
     }
     if (chapterRows.length > 0) {
@@ -452,6 +462,7 @@ async function processUpload(req: UploadAndParseRequest): Promise<void> {
           'original_title',
           'raw_html',
           'order_index',
+          'text_nodes_json',
         ],
         chapterRows,
         'ABORT',
@@ -459,19 +470,21 @@ async function processUpload(req: UploadAndParseRequest): Promise<void> {
       );
     }
 
-    // Store text nodes per chapter (batched)
-    for (const chapter of bookData.chapters) {
-      await db.run(
-        'UPDATE chapters_v2 SET text_nodes_json = ? WHERE book_id = ? AND chapter_number = ?',
-        [JSON.stringify(chapter.textNodes), bookId, chapter.number]
-      );
-    }
-
     if (skipTranslation) {
+      for (const [number, parts] of overflow) {
+        await saveOriginalParts(db, bookId, number, parts);
+      }
       console.log(
         `[upload] Book ${bookUuid} imported without translation; preparing cover/spine`
       );
     } else {
+      // Translation needs the full node HTML, including inline formatting.
+      for (const chapter of bookData.chapters) {
+        await db.run(
+          'UPDATE chapters_v2 SET text_nodes_json = ? WHERE book_id = ? AND chapter_number = ?',
+          [JSON.stringify(chapter.textNodes), bookId, chapter.number]
+        );
+      }
       // 6. Create translation job, owned by this service
       await db.run(
         `INSERT INTO translation_jobs (book_id, book_uuid, source_language, target_language, total_chapters, status, backend)
@@ -625,7 +638,10 @@ async function generateCoversForBook(
     let spineThickness = 1;
     try {
       const row = await db.first<{ len: number }>(
-        "SELECT COALESCE(SUM(LENGTH(COALESCE(raw_html,''))), 0) AS len FROM chapters_v2 WHERE book_id = (SELECT id FROM books_v2 WHERE uuid = ?)",
+        `SELECT SUM(COALESCE(LENGTH(c.raw_html),
+               (SELECT SUM(LENGTH(p.content)) FROM original_chapter_parts p
+                WHERE p.chapter_id = c.id AND p.kind = 'html'), 0)) AS len
+         FROM chapters_v2 c WHERE c.book_id = (SELECT id FROM books_v2 WHERE uuid = ?)`,
         [bookUuid]
       );
       if (row && row.len > 0)

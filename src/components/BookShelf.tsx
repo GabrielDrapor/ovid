@@ -19,6 +19,11 @@ import {
   UserBookProgress,
 } from './shelf3d/types';
 import {
+  bookFailureKey,
+  isBookImportPending,
+  needsTranslationDrive,
+} from './shelf3d/bookStatus';
+import {
   SHELF_THEMES,
   getShelfTheme,
   loadShelfThemePref,
@@ -133,14 +138,6 @@ function isArtworkPending(book: Book): boolean {
   // entire library for another two minutes on every launch.
   const updated = parseCloudTimestamp(book.updated_at);
   return !updated || Date.now() - updated < ARTWORK_REFRESH_WINDOW_MS;
-}
-
-function isBookImportPending(book: Book): boolean {
-  return book.status === 'processing';
-}
-
-function needsTranslationDrive(book: Book): boolean {
-  return book.status === 'processing' && !book.language_pair?.endsWith('-none');
 }
 
 const BookShelf: React.FC<BookShelfProps> = ({
@@ -2055,7 +2052,7 @@ const BookShelf: React.FC<BookShelfProps> = ({
                   </div>
                 ) : hoveredBook.status === 'error' ? (
                   <div className="book-status-error">
-                    <span>{t.shelf.translationFailed}</span>
+                    <span>{t.shelf[bookFailureKey(hoveredBook)]}</span>
                   </div>
                 ) : null}
                 {(() => {
@@ -2214,7 +2211,7 @@ const BookShelf: React.FC<BookShelfProps> = ({
               </div>
             ) : mobileSelectedBook.status === 'error' ? (
               <div className="sheet-status" style={{ color: '#ff6b6b' }}>
-                {t.shelf.translationFailed}
+                {t.shelf[bookFailureKey(mobileSelectedBook)]}
               </div>
             ) : (
               <button
