@@ -18,6 +18,51 @@ const starts = (el: Element) =>
   );
 
 describe('English word starts', () => {
+  it.each([
+    [1, 'C'],
+    [2, 'Conv'],
+    [3, 'Conver'],
+    [4, 'Conversa'],
+  ] as const)(
+    'uses fixation strength %i without bolding a whole short word',
+    (fixationStrength, prefix) => {
+      const root = document.createElement('p');
+      root.lang = 'en';
+      root.textContent = 'Conversation at I’m';
+      applyWordFocus(root, {
+        wordFocus: 'light',
+        saccadeInterval: 0,
+        fixationStrength,
+      });
+      expect(starts(root)).toEqual([prefix, 'a', 'I']);
+    }
+  );
+
+  it.each([
+    [0, 'abcdefgh'],
+    [1, 'aceg'],
+    [2, 'adg'],
+    [3, 'ae'],
+  ] as const)(
+    'skips %i eligible words at a time and restarts each paragraph',
+    (saccadeInterval, initials) => {
+      const root = document.createElement('div');
+      root.lang = 'en';
+      root.innerHTML = `<p>alpha <a href="#a">beta</a> c<em>harlie</em><sup>note</sup>
+      <code>code</code> <span lang="fr">mot</span> delta<br><q>echo</q> fox<wbr>trot golf
+      <strong>bold</strong> a 123 hotel</p><p>india</p>`;
+      const html = root.innerHTML;
+      applyWordFocus(root, {
+        wordFocus: 'strong',
+        saccadeInterval,
+        fixationStrength: 1,
+      });
+      expect(starts(root)).toEqual([...initials, 'i']);
+      clearWordFocus(root);
+      expect(root.innerHTML).toBe(html);
+    }
+  );
+
   it('preserves spelling, inline formatting, links, and the exact text on copy', () => {
     const root = document.createElement('div');
     root.lang = 'en-US';
@@ -27,7 +72,7 @@ describe('English word starts', () => {
     const html = root.innerHTML;
     const text = root.textContent;
     const link = root.querySelector('a');
-    applyWordFocus(root, 'strong');
+    applyWordFocus(root, { wordFocus: 'strong', saccadeInterval: 0 });
     expect(starts(root)).toEqual([
       'Read',
       'we',
@@ -50,7 +95,7 @@ describe('English word starts', () => {
     root.lang = 'en';
     root.innerHTML = '<p><span>R</span>ea<em>ding</em> in <i>rain</i>fall.</p>';
     const html = root.innerHTML;
-    applyWordFocus(root, 'strong');
+    applyWordFocus(root, { wordFocus: 'strong', saccadeInterval: 0 });
     expect(starts(root)).toEqual(['R', 'ea', 'd', 'i', 'rain']);
     // The suffix after <i>rain</i> gets the lighter weight as well.
     expect(root.querySelector('i + [data-ov-focus-run]')).toHaveTextContent(
@@ -69,7 +114,7 @@ describe('English word starts', () => {
         <code>example</code><sup>footnote</sup><a data-ov-note>note</a>
         <strong>Important</strong><svg><text>diagram</text></svg>
       </p><pre lang="en">another example</pre>`;
-    applyWordFocus(root, 'light');
+    applyWordFocus(root, { wordFocus: 'light', saccadeInterval: 0 });
     expect(starts(root)).toEqual(['Re']);
     expect(root.querySelectorAll('[data-ov-focus-run]')).toHaveLength(1);
     expect(root.querySelector('[data-ov-focus-run]')).toHaveTextContent(
@@ -112,6 +157,10 @@ const option = (level: WordFocus) =>
     { name: en.reader.wordFocusLevels[level] }
   );
 const ready = () => act(() => vi.advanceTimersByTime(110));
+const interval = () =>
+  screen.getByRole('slider', { name: en.reader.saccadeInterval });
+const strength = () =>
+  screen.getByRole('slider', { name: en.reader.fixationStrength });
 
 describe('reader word focus', () => {
   beforeEach(() => {
@@ -138,6 +187,7 @@ describe('reader word focus', () => {
     ready();
     openTypography();
     expect(option('off')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByRole('slider')).toBeNull();
     expect(starts(view.container)).toEqual([]);
     fireEvent.click(option('strong'));
     expect(starts(view.container)).toEqual(['Read', 'we', 'Even']);
@@ -154,6 +204,61 @@ describe('reader word focus', () => {
     expect(again.container.querySelector('em')?.innerHTML).toBe('well');
   });
 
+  it('keeps manually tuned lengths and intervals across weights, flips and reloads', () => {
+    const view = render(<BilingualReaderV2 {...base} />);
+    ready();
+    openTypography();
+    fireEvent.click(option('light'));
+    expect(interval()).toHaveValue('0');
+    expect(strength()).toHaveValue('2');
+    fireEvent.click(option('strong'));
+    expect(strength()).toHaveValue('3');
+    fireEvent.change(interval(), { target: { value: '1' } });
+    expect(starts(view.container)).toEqual(['Read', 'Even']);
+    const first = view.container.querySelector('.epub-content p')!;
+    fireEvent.click(first);
+    fireEvent.change(strength(), { target: { value: '4' } });
+    fireEvent.click(option('light'));
+    expect(starts(view.container)).toEqual(['Eveni']);
+    expect(first).toHaveTextContent('读好 Ovid。');
+    fireEvent.click(first);
+    expect(starts(first)).toEqual(['Readi']);
+    view.unmount();
+    const again = render(<BilingualReaderV2 {...base} />);
+    ready();
+    expect(starts(again.container)).toEqual(['Readi', 'Eveni']);
+    openTypography();
+    fireEvent.click(option('off'));
+    expect(screen.queryByRole('slider')).toBeNull();
+    fireEvent.click(option('strong'));
+    expect(interval()).toHaveValue('1');
+    expect(strength()).toHaveValue('4');
+    fireEvent.click(
+      screen.getByRole('button', { name: en.reader.resetToDefault })
+    );
+    fireEvent.click(option('light'));
+    expect(interval()).toHaveValue('0');
+    expect(strength()).toHaveValue('2');
+    expect(starts(again.container)).toEqual(['Re', 'w', 'Ev']);
+  });
+
+  it('falls back to the saved preset for invalid slider values', () => {
+    localStorage.setItem(
+      TYPOGRAPHY_KEY,
+      JSON.stringify({
+        wordFocus: 'strong',
+        saccadeInterval: 1.5,
+        fixationStrength: 5,
+      })
+    );
+    const { container } = render(<BilingualReaderV2 {...base} />);
+    ready();
+    openTypography();
+    expect(interval()).toHaveValue('0');
+    expect(strength()).toHaveValue('3');
+    expect(starts(container)).toEqual(['Read', 'we', 'Even']);
+  });
+
   it.each(['fr-none', 'zh-none', 'es-zh', undefined])(
     'does not offer the setting or decorate Latin text for %s',
     (languagePair) => {
@@ -167,6 +272,7 @@ describe('reader word focus', () => {
       ready();
       openTypography();
       expect(screen.queryByText(en.reader.wordFocus)).toBeNull();
+      expect(screen.queryByRole('slider')).toBeNull();
       expect(starts(container)).toEqual([]);
     }
   );

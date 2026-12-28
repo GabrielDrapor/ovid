@@ -199,6 +199,15 @@ export const en = {
     firstLineIndent: 'First-line indent',
     wordFocus: 'Bold word starts',
     wordFocusLevels: { off: 'Off', light: 'Light', strong: 'Strong' },
+    saccadeInterval: 'Saccade interval',
+    saccadeSteps: ['Every word', 'Skip 1 word', 'Skip 2 words', 'Skip 3 words'],
+    fixationStrength: 'Fixation strength',
+    fixationSteps: [
+      'First letter',
+      'First third',
+      'First half',
+      'First two thirds',
+    ],
     typography: 'Typography',
     font: 'Font',
     fontNames: {

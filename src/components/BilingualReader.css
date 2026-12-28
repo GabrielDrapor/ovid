@@ -504,6 +504,102 @@
   padding-inline: 5px;
 }
 
+.fab-focus-settings {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  column-gap: 16px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--rt-border, #e6dfcc);
+}
+
+.fab-focus-slider {
+  display: contents;
+  line-height: 1.35;
+}
+
+.fab-focus-description {
+  display: block;
+  font-size: 12px;
+  color: var(--rt-accent, #8b5a2b);
+}
+
+.fab-focus-range {
+  position: relative;
+}
+
+/* The numbers share the slider's hit area, including on touch screens. */
+.fab-focus-range input {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 44px;
+  box-sizing: border-box;
+  margin: 0;
+  border: 0;
+  padding: 0 0 16px;
+  color: var(--rt-accent, #8b5a2b);
+  background: linear-gradient(
+      to right,
+      currentColor var(--focus-position),
+      var(--rt-border, #e6dfcc) var(--focus-position)
+    )
+    center 12px / calc(100% - 16px) 4px no-repeat;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+
+.fab-focus-range input::-webkit-slider-thumb {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.fab-focus-range input::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border: 0;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.fab-focus-range input:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+  border-radius: 4px;
+}
+
+@media (forced-colors: active) {
+  .fab-focus-range input {
+    forced-color-adjust: none;
+    color: Highlight;
+    --rt-border: CanvasText;
+  }
+}
+
+.fab-focus-ticks {
+  position: absolute;
+  inset: auto 0 3px;
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--rt-text-translated, #4a443a);
+  pointer-events: none;
+}
+
+.fab-focus-ticks span {
+  width: 16px;
+  text-align: center;
+}
+
+.fab-focus-ticks .active {
+  color: var(--rt-accent, #8b5a2b);
+  font-weight: 700;
+}
+
 /* On/off switch: first-line indent, and the read state in the main list
    (there a span inside the menu item, which is the actual control). */
 .fab-switch {

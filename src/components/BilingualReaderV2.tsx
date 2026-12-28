@@ -12,9 +12,11 @@ import { useReaderTheme } from '../reader/useReaderTheme';
 import {
   applyWordFocus,
   clearWordFocus,
-  WORD_FOCUS_LEVELS,
-  WordFocus,
+  DEFAULT_WORD_FOCUS,
+  readWordFocus,
+  WordFocusSettings,
 } from '../reader/wordFocus';
+import WordFocusControls from './WordFocusControls';
 import { Icon, Spinner } from './Icon';
 import {
   hasOpenLayer,
@@ -230,7 +232,7 @@ function passageLanguage(element: HTMLElement, root: HTMLElement | null) {
   return undefined;
 }
 
-export interface TypographySettings {
+export interface TypographySettings extends Partial<WordFocusSettings> {
   paragraphSpacing?: number;
   lineHeight?: number;
   letterSpacing?: number;
@@ -238,7 +240,6 @@ export interface TypographySettings {
   fontWeight?: number;
   fontSize?: number;
   indentParagraphs?: number;
-  wordFocus?: WordFocus;
   fontFamily?: string;
 }
 
@@ -343,28 +344,24 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isChaptersOpen, setIsChaptersOpen] = useState(false);
   const [typographyDefaults] = useState(loadTypographyDefaults);
-  const [wordFocus, setWordFocus] = useState<WordFocus>(
-    typographyDefaults.wordFocus === 'strong' ||
-      typographyDefaults.wordFocus === 'light'
-      ? typographyDefaults.wordFocus
-      : 'off'
+  const [focusSettings, setFocusSettings] = useState(() =>
+    readWordFocus(typographyDefaults)
   );
   const hasEnglish =
     langsRef.current.src === 'en' || langsRef.current.tgt === 'en';
-  const activeFocus = hasEnglish ? wordFocus : 'off';
+  const activeFocus = hasEnglish ? focusSettings : DEFAULT_WORD_FOCUS;
   const focusRef = useRef(activeFocus);
   focusRef.current = activeFocus;
   const topParagraph = useRef<Element | undefined>(undefined);
   const focusAnchor = useRef<{ element: Element; top: number } | null>(null);
-  const changeWordFocus = (next: WordFocus) => {
-    if (next === wordFocus) return;
+  const changeWordFocus = (next: WordFocusSettings) => {
     const element = topParagraph.current;
     if (element)
       focusAnchor.current = {
         element,
         top: element.getBoundingClientRect().top,
       };
-    setWordFocus(next);
+    setFocusSettings(next);
   };
   const [paragraphSpacing, setParagraphSpacing] = useState(
     typographyDefaults.paragraphSpacing ?? TYPOGRAPHY_STEPS.paragraphSpacing.def
@@ -390,7 +387,7 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
   );
   const focusStartWeight = Math.min(
     TYPOGRAPHY_STEPS.fontWeight.max,
-    textWeight + (activeFocus === 'strong' ? 175 : 100)
+    textWeight + (activeFocus.wordFocus === 'strong' ? 175 : 100)
   );
   const [fontSize, setFontSize] = useState(
     typographyDefaults.fontSize ?? TYPOGRAPHY_STEPS.fontSize.def
@@ -544,14 +541,14 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
           fontWeight,
           fontSize,
           indentParagraphs: indentParagraphs ? 1 : 0,
-          wordFocus,
+          ...focusSettings,
           fontFamily,
         })
       );
     } catch {}
   }, [
     indentParagraphs,
-    wordFocus,
+    focusSettings,
     paragraphSpacing,
     lineHeight,
     letterSpacing,
@@ -976,7 +973,7 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
       const delta = anchor.element.getBoundingClientRect().top - anchor.top;
       if (Math.abs(delta) > 1) window.scrollBy(0, delta);
     }
-    if (activeFocus !== 'off') return () => clearWordFocus(root);
+    if (activeFocus.wordFocus !== 'off') return () => clearWordFocus(root);
   }, [activeFocus, translationsReady, showOriginal]);
 
   // Set up IntersectionObserver to track visible elements (after translations applied)
@@ -1234,7 +1231,7 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
   }, [isChaptersOpen]);
 
   const resetTypography = () => {
-    changeWordFocus('off');
+    changeWordFocus(DEFAULT_WORD_FOCUS);
     setFontSize(TYPOGRAPHY_STEPS.fontSize.def);
     setParagraphSpacing(TYPOGRAPHY_STEPS.paragraphSpacing.def);
     setLineHeight(TYPOGRAPHY_STEPS.lineHeight.def);
@@ -1725,8 +1722,6 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
         {isMenuOpen && (
           <div className="fab-menu" ref={menuRef}>
             {menuPage === 'typography' ? (
-              /* Typography page: replaces the main list instead of growing
-                 it, so every setting fits without scrolling the menu. */
               <>
                 {menuPageHeader('typography', t.reader.typography)}
                 <div className="fab-typography-panel">
@@ -1750,28 +1745,10 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
                     </div>
                   </div>
                   {hasEnglish && (
-                    <div className="fab-typo-row">
-                      <span className="fab-typo-label" id="fab-word-focus">
-                        {t.reader.wordFocus}
-                      </span>
-                      <div
-                        className="fab-font-options fab-focus-options"
-                        role="group"
-                        aria-labelledby="fab-word-focus"
-                      >
-                        {WORD_FOCUS_LEVELS.map((level) => (
-                          <button
-                            key={level}
-                            type="button"
-                            className={`fab-font-btn ${wordFocus === level ? 'active' : ''}`}
-                            aria-pressed={wordFocus === level}
-                            onClick={() => changeWordFocus(level)}
-                          >
-                            {t.reader.wordFocusLevels[level]}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                    <WordFocusControls
+                      settings={focusSettings}
+                      onChange={changeWordFocus}
+                    />
                   )}
                   {typographySteppers.map(
                     ({ label, value, set, spec, showRaw }) => (

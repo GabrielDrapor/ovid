@@ -1,6 +1,52 @@
 export const WORD_FOCUS_LEVELS = ['off', 'light', 'strong'] as const;
 export type WordFocus = (typeof WORD_FOCUS_LEVELS)[number];
 
+export interface WordFocusSettings {
+  wordFocus: WordFocus;
+  saccadeInterval: number;
+  fixationStrength?: number;
+}
+
+export const DEFAULT_WORD_FOCUS: WordFocusSettings = {
+  wordFocus: 'off',
+  saccadeInterval: 0,
+};
+
+export function readWordFocus({
+  wordFocus,
+  saccadeInterval = 0,
+  fixationStrength = 0,
+}: Partial<WordFocusSettings>): WordFocusSettings {
+  return {
+    wordFocus:
+      wordFocus === 'strong' || wordFocus === 'light' ? wordFocus : 'off',
+    saccadeInterval: [0, 1, 2, 3].includes(saccadeInterval)
+      ? saccadeInterval
+      : 0,
+    fixationStrength: [1, 2, 3, 4].includes(fixationStrength)
+      ? fixationStrength
+      : undefined,
+  };
+}
+
+// Keep the original Light and Strong lengths until the reader picks one.
+export function focusStrength(settings: WordFocusSettings) {
+  return settings.fixationStrength ?? (settings.wordFocus === 'strong' ? 3 : 2);
+}
+
+function prefixLength(letters: number, strength: number) {
+  switch (strength) {
+    case 1:
+      return 1;
+    case 2:
+      return Math.max(1, Math.round(letters / 3));
+    case 3:
+      return Math.ceil(letters / 2);
+    default:
+      return Math.min(letters - 1, Math.ceil((letters * 2) / 3));
+  }
+}
+
 // Match whole tokens before checking for English letters, so a digit, accent
 // or combining mark can't leave half an identifier or a name emphasized.
 const tokens = new RegExp(
@@ -10,7 +56,7 @@ const tokens = new RegExp(
 
 // A publisher may put a drop cap or part of a word in a separate span.
 // Find the word on the full inline run, then decorate its original nodes.
-function emphasize(nodes: Text[], level: Exclude<WordFocus, 'off'>) {
+function emphasize(nodes: Text[], strength: number, takeWord: () => boolean) {
   const text = nodes.map((node) => node.data).join('');
   const prefixes: [number, number][] = [];
   tokens.lastIndex = 0;
@@ -18,11 +64,9 @@ function emphasize(nodes: Text[], level: Exclude<WordFocus, 'off'>) {
   while ((match = tokens.exec(text))) {
     const word = match[0];
     if (!/^[a-z]+(?:['’][a-z]+)*$/i.test(word) || word.length < 2) continue;
+    if (!takeWord()) continue;
     const letters = word.replace(/['’]/g, '').length;
-    const count =
-      level === 'strong'
-        ? Math.ceil(letters / 2)
-        : Math.max(1, Math.round(letters / 3));
+    const count = prefixLength(letters, strength);
     const first = word.split(/['’]/, 1)[0];
     prefixes.push([match.index, match.index + Math.min(count, first.length)]);
   }
@@ -59,6 +103,8 @@ function emphasize(nodes: Text[], level: Exclude<WordFocus, 'off'>) {
 }
 
 const skip = [
+  'br',
+  'img',
   'script',
   'style',
   'noscript',
@@ -91,20 +137,27 @@ const skip = [
 
 /** Run after the reader has recorded its XPaths and original HTML. A
  * translated paragraph's lang overrides the chapter's source language. */
-export function applyWordFocus(root: HTMLElement, level: WordFocus) {
-  if (level === 'off') return;
+export function applyWordFocus(root: HTMLElement, settings: WordFocusSettings) {
+  if (settings.wordFocus === 'off') return;
+  const strength = focusStrength(settings);
+  // Count eligible words within a paragraph, across links and footnotes.
+  // A paragraph toggled on its own must match a full chapter render.
+  let word = 0;
+  const takeWord = () => word++ % (settings.saccadeInterval + 1) === 0;
   const run: Text[] = [];
-  const flush = () => {
-    if (run.length) emphasize(run, level);
+  const flush = (reset = false) => {
+    if (run.length) emphasize(run, strength, takeWord);
     run.length = 0;
+    if (reset) word = 0;
   };
   const visit = (el: Element, english: boolean) => {
     if (el.matches(skip)) return flush();
     const lang = el.getAttribute('lang') ?? el.getAttribute('xml:lang');
     if (lang !== null) english = /^en(?:-|$)/i.test(lang);
-    const boundary =
-      !english || !el.matches('a,abbr,em,i,span,small,u,s,mark,cite,dfn');
-    if (boundary) flush();
+    const block = el.matches(
+      'address,article,aside,blockquote,caption,dd,div,dt,figcaption,figure,footer,header,hr,li,main,nav,p,section,td,th'
+    );
+    if (block || !english) flush(block);
     for (let child = el.firstChild; child; ) {
       const next = child.nextSibling;
       if (child.nodeType === Node.ELEMENT_NODE)
@@ -113,7 +166,7 @@ export function applyWordFocus(root: HTMLElement, level: WordFocus) {
         run.push(child as Text);
       child = next;
     }
-    if (boundary) flush();
+    if (block || !english) flush(block);
   };
   visit(root, false);
   flush();

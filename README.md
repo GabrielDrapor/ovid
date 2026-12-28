@@ -30,7 +30,7 @@ English | [简体中文](README.zh-CN.md)
 - **Reading progress** — Picks up where you left off, synced to the cloud
 - **Infinite scroll** — Chapters load seamlessly as you scroll up/down
 - **CJK typography** — LXGW Neo ZhiSong Screen with tuned line height and spacing
-- **Bold word starts** — In Typography, choose Light or Strong to emphasize the first few letters of English words. Off by default.
+- **Bold word starts** — In Typography, choose Light or Strong, then adjust how many English words to skip (0–3) and how much of each word to emphasize (four levels). Off by default.
 - **Installable PWA** — Add to home screen; a toast prompts when a new version is ready
 - **Google OAuth** — Login, get your own private library
 - **Credits & payments** — Stripe-powered, pay per book translation

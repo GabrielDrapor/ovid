@@ -79,6 +79,22 @@ test('Bold word starts follows the English text and stays adjustable after a jum
   await expect(starts.first()).toHaveCSS('font-weight', '550');
   await page.reload();
   await expect(starts.first()).toHaveText('Re');
+
+  await button('Menu').click();
+  await button('Typography').click();
+  const interval = page.getByRole('slider', { name: 'Saccade interval' });
+  const strength = page.getByRole('slider', { name: 'Fixation strength' });
+  await expect(interval).toHaveValue('0');
+  await expect(strength).toHaveValue('2');
+  await interval.press('ArrowRight');
+  await expect(interval).toHaveAttribute('aria-valuetext', '1 · Skip 1 word');
+  await expect(starts).toHaveText(['Re']);
+  await strength.press('End');
+  await expect(starts).toHaveText(['Readi']);
+  await expect(starts.first()).toHaveCSS('font-weight', '550');
+  await expect(first).toHaveText('Reading chapter 2.');
+  await page.reload();
+  await expect(starts).toHaveText(['Readi']);
   await setLevel('Off');
   await expect(body).toHaveCount(0);
   await expect(first).toHaveCSS('font-weight', '450');
