@@ -191,6 +191,8 @@ export const zh: Messages = {
       dark: '夜间',
     } as Record<string, string>,
     firstLineIndent: '首行缩进',
+    wordFocus: '英文词首加粗',
+    wordFocusLevels: { off: '关', light: '轻', strong: '强' },
     typography: '排版',
     font: '字体',
     fontNames: {

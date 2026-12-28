@@ -499,6 +499,11 @@
   background: var(--rt-accent-soft, rgba(139, 90, 43, 0.12));
 }
 
+.fab-focus-options .fab-font-btn {
+  min-width: 40px;
+  padding-inline: 8px;
+}
+
 /* On/off switch: first-line indent, and the read state in the main list
    (there a span inside the menu item, which is the actual control). */
 .fab-switch {
@@ -1064,6 +1069,11 @@ h3.chapter-text {
   }
 
   /* Mobile: bottom sheet style */
+  .fab-container:has(.fab-menu) {
+    /* The return chip after a search or footnote jump sits at 1400. */
+    z-index: 1450;
+  }
+
   .fab-backdrop {
     display: block;
     position: fixed;

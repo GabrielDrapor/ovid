@@ -197,6 +197,8 @@ export const en = {
       dark: 'Dark',
     } as Record<string, string>,
     firstLineIndent: 'First-line indent',
+    wordFocus: 'English focus',
+    wordFocusLevels: { off: 'Off', light: 'Light', strong: 'Strong' },
     typography: 'Typography',
     font: 'Font',
     fontNames: {

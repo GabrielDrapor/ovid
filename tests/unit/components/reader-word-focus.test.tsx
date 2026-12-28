@@ -1,0 +1,250 @@
+import React from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import BilingualReaderV2, {
+  TYPOGRAPHY_KEY,
+} from '../../../src/components/BilingualReaderV2';
+import { en } from '../../../src/i18n/en';
+import {
+  applyWordFocus,
+  clearWordFocus,
+  WordFocus,
+} from '../../../src/reader/wordFocus';
+
+const starts = (el: Element) =>
+  Array.from(
+    el.querySelectorAll('[data-ov-focus]'),
+    (node) => node.textContent
+  );
+
+describe('English word starts', () => {
+  it('preserves spelling, inline formatting, links, and the exact text on copy', () => {
+    const root = document.createElement('div');
+    root.lang = 'en-US';
+    root.innerHTML = `<p>“Reading <em>well</em> isn't <a href="#end">hard</a>.”
+      rock-solid, she’s right. A 50% test_1 café naïve e\u0301lan 中文
+      https://example.com/path me@example.com</p>`;
+    const html = root.innerHTML;
+    const text = root.textContent;
+    const link = root.querySelector('a');
+    applyWordFocus(root, 'strong');
+    expect(starts(root)).toEqual([
+      'Read',
+      'we',
+      'is',
+      'ha',
+      'ro',
+      'sol',
+      'sh',
+      'rig',
+    ]);
+    expect(root.textContent).toBe(text);
+    expect(root.querySelector('a')).toBe(link);
+    clearWordFocus(root);
+    expect(root.innerHTML).toBe(html);
+    expect(root.querySelector('a')).toBe(link);
+  });
+
+  it('treats a word split by inline formatting as one word', () => {
+    const root = document.createElement('div');
+    root.lang = 'en';
+    root.innerHTML = '<p><span>R</span>ea<em>ding</em> in <i>rain</i>fall.</p>';
+    const html = root.innerHTML;
+    applyWordFocus(root, 'strong');
+    expect(starts(root)).toEqual(['R', 'ea', 'd', 'i', 'rain']);
+    clearWordFocus(root);
+    expect(root.innerHTML).toBe(html);
+  });
+
+  it('respects language boundaries and leaves code, notes, and diagrams alone', () => {
+    const root = document.createElement('div');
+    root.lang = 'zh';
+    root.innerHTML = `
+      <p>Ovid 词典</p>
+      <p lang="en">Reading <span lang="fr">un roman</span> <em xml:lang="de">Buch</em>
+        <code>example</code><sup>footnote</sup><a data-ov-note>note</a>
+        <strong>Important</strong><svg><text>diagram</text></svg>
+      </p><pre lang="en">another example</pre>`;
+    applyWordFocus(root, 'light');
+    expect(starts(root)).toEqual(['Re']);
+  });
+});
+
+const base = {
+  rawHtml: '<p>Reading <em>well</em>.</p><p>Evening.</p>',
+  translations: [
+    {
+      xpath: '/body[1]/p[1]',
+      original_text: 'Reading well.',
+      translated_text: '读好 Ovid。',
+    },
+    {
+      xpath: '/body[1]/p[2]',
+      original_text: 'Evening.',
+      translated_text: '晚上。',
+    },
+  ],
+  languagePair: 'en-zh',
+  title: 'Book',
+  author: 'Author',
+  currentChapter: 1,
+  totalChapters: 1,
+  chapters: [],
+  onLoadChapter: vi.fn(),
+  isLoading: false,
+};
+
+const openTypography = () => {
+  fireEvent.click(screen.getByRole('button', { name: en.reader.menu }));
+  fireEvent.click(screen.getByRole('button', { name: en.reader.typography }));
+};
+const option = (level: WordFocus) =>
+  within(screen.getByRole('group', { name: en.reader.wordFocus })).getByRole(
+    'button',
+    { name: en.reader.wordFocusLevels[level] }
+  );
+const ready = () => act(() => vi.advanceTimersByTime(110));
+
+describe('reader word focus', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      }
+    );
+    localStorage.clear();
+    localStorage.setItem('ovid_onboarding_seen', '1');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('starts off, persists on original-only books, and resets with typography', () => {
+    const props = { ...base, translations: [], languagePair: 'en-none' };
+    const view = render(<BilingualReaderV2 {...props} />);
+    ready();
+    openTypography();
+    expect(option('off')).toHaveAttribute('aria-pressed', 'true');
+    expect(starts(view.container)).toEqual([]);
+    fireEvent.click(option('strong'));
+    expect(starts(view.container)).toEqual(['Read', 'we', 'Even']);
+    view.unmount();
+    const again = render(<BilingualReaderV2 {...props} />);
+    ready();
+    expect(starts(again.container)).toEqual(['Read', 'we', 'Even']);
+    openTypography();
+    fireEvent.click(
+      screen.getByRole('button', { name: en.reader.resetToDefault })
+    );
+    expect(starts(again.container)).toEqual([]);
+    expect(again.container.querySelector('em')?.innerHTML).toBe('well');
+  });
+
+  it.each(['fr-none', 'zh-none', 'es-zh', undefined])(
+    'does not offer the setting or decorate Latin text for %s',
+    (languagePair) => {
+      localStorage.setItem(
+        TYPOGRAPHY_KEY,
+        JSON.stringify({ wordFocus: 'strong' })
+      );
+      const { container } = render(
+        <BilingualReaderV2 {...base} languagePair={languagePair} />
+      );
+      ready();
+      openTypography();
+      expect(screen.queryByText(en.reader.wordFocus)).toBeNull();
+      expect(starts(container)).toEqual([]);
+    }
+  );
+
+  it('preserves individual flips through strength changes and full-chapter switches', () => {
+    const { container } = render(<BilingualReaderV2 {...base} />);
+    ready();
+    openTypography();
+    fireEvent.click(option('light'));
+    const first = container.querySelector('.epub-content p')!;
+    fireEvent.click(first.querySelector('[data-ov-focus]')!);
+    expect(first).toHaveTextContent('读好 Ovid。');
+    fireEvent.click(option('strong'));
+    expect(starts(container)).toEqual(['Even']);
+    fireEvent.click(first);
+    expect(starts(first)).toEqual(['Read', 'we']);
+    expect(first.querySelector('em')).toHaveTextContent('well');
+    fireEvent.click(screen.getByRole('button', { name: en.common.back }));
+    fireEvent.click(
+      screen.getByRole('button', { name: en.reader.showTranslation })
+    );
+    expect(starts(container)).toEqual([]);
+    fireEvent.click(
+      screen.getByRole('button', { name: en.reader.showOriginal })
+    );
+    expect(starts(container)).toEqual(['Read', 'we', 'Even']);
+  });
+
+  it('also works on an English translation and ignores Latin names in the original', () => {
+    localStorage.setItem(
+      TYPOGRAPHY_KEY,
+      JSON.stringify({ wordFocus: 'strong' })
+    );
+    const { container } = render(
+      <BilingualReaderV2
+        {...base}
+        languagePair="zh-en"
+        rawHtml="<p>Ovid 词典</p>"
+        translations={[
+          {
+            xpath: '/body[1]/p[1]',
+            original_text: 'Ovid 词典',
+            translated_text: 'Ovid dictionary',
+          },
+        ]}
+      />
+    );
+    ready();
+    const first = container.querySelector('.epub-content p')!;
+    expect(starts(first)).toEqual([]);
+    fireEvent.click(first);
+    expect(starts(first)).toEqual(['Ov', 'dicti']);
+    fireEvent.click(first);
+    expect(starts(first)).toEqual([]);
+  });
+
+  it('keeps a foreign paragraph unstyled and registers each toggle only once after remounting', () => {
+    localStorage.setItem(
+      TYPOGRAPHY_KEY,
+      JSON.stringify({ wordFocus: 'light' })
+    );
+    const props = {
+      ...base,
+      rawHtml: '<p xml:lang="fr">Une promenade.</p><p>Evening.</p>',
+    };
+    const view = (loading: boolean) => (
+      <React.StrictMode>
+        <BilingualReaderV2
+          {...props}
+          translations={[...base.translations]}
+          isLoading={loading}
+        />
+      </React.StrictMode>
+    );
+    const { container, rerender } = render(view(false));
+    expect(starts(container)).toEqual(['Ev']);
+    rerender(view(true));
+    rerender(view(false));
+    rerender(view(false));
+    expect(starts(container)).toEqual(['Ev']);
+    const last = container.querySelector('.epub-content p:last-child')!;
+    fireEvent.click(last);
+    expect(last).toHaveTextContent('晚上。');
+    fireEvent.click(last);
+    expect(starts(last)).toEqual(['Ev']);
+    openTypography();
+    fireEvent.click(option('off'));
+    expect(last.innerHTML).toBe('Evening.');
+  });
+});
