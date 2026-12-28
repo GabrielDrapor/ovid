@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-test('English focus follows the displayed paragraph and stays adjustable after a jump', async ({
+test('Bold word starts follows the English text and stays adjustable after a jump', async ({
   page,
 }) => {
   await page.addInitScript(() => {
@@ -49,18 +49,25 @@ test('English focus follows the displayed paragraph and stays adjustable after a
   const setLevel = async (level: string) => {
     await button('Menu').click();
     await button('Typography').click();
-    await button(level).click();
+    const options = page.getByRole('group', { name: 'Bold word starts' });
+    await options.getByRole('button', { name: level }).click();
     await page.keyboard.press('Escape');
   };
   await page.goto('/book/focus');
   const first = page.locator('.epub-content p').first();
+  const body = first.locator('[data-ov-focus-run]').first();
   const starts = first.locator('[data-ov-focus]');
   await expect(first).toHaveText('Reading chapter 1.');
+  await expect(first).toHaveCSS('font-weight', '450');
   await expect(starts).toHaveCount(0);
   await setLevel('Strong');
   await expect(starts.first()).toHaveText('Read');
+  await expect(body).toHaveCSS('font-weight', '350');
+  await expect(starts.first()).toHaveCSS('font-weight', '625');
   await starts.first().click();
   await expect(first).toHaveText('阅读 Ovid。');
+  await expect(first).toHaveCSS('font-weight', '450');
+  await expect(body).toHaveCount(0);
   await expect(starts).toHaveCount(0);
   await page.getByRole('link', { name: 'Continue' }).click();
   await expect(first).toHaveText('Reading chapter 2.');
@@ -68,6 +75,11 @@ test('English focus follows the displayed paragraph and stays adjustable after a
   // On mobile the return chip used to cover the Typography menu item.
   await setLevel('Light');
   await expect(starts.first()).toHaveText('Re');
+  await expect(body).toHaveCSS('font-weight', '350');
+  await expect(starts.first()).toHaveCSS('font-weight', '550');
   await page.reload();
   await expect(starts.first()).toHaveText('Re');
+  await setLevel('Off');
+  await expect(body).toHaveCount(0);
+  await expect(first).toHaveCSS('font-weight', '450');
 });

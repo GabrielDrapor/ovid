@@ -500,8 +500,8 @@
 }
 
 .fab-focus-options .fab-font-btn {
-  min-width: 40px;
-  padding-inline: 8px;
+  min-width: 34px;
+  padding-inline: 5px;
 }
 
 /* On/off switch: first-line indent, and the read state in the main list
@@ -1100,6 +1100,11 @@ h3.chapter-text {
     padding: 14px 20px;
     font-size: 16px;
     min-height: 48px;
+  }
+
+  .fab-focus-options .fab-font-btn {
+    min-width: 40px;
+    padding-inline: 8px;
   }
 
   .chapter-navigation-top {

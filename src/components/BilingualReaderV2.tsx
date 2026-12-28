@@ -381,6 +381,17 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
   const [fontWeight, setFontWeight] = useState(
     typographyDefaults.fontWeight ?? TYPOGRAPHY_STEPS.fontWeight.def
   );
+  // Light text on a dark page appears heavier. Apply the same correction
+  // to both parts of a word without changing the saved type setting.
+  const textWeight = theme.dark ? Math.max(300, fontWeight - 25) : fontWeight;
+  const focusBodyWeight = Math.max(
+    TYPOGRAPHY_STEPS.fontWeight.min,
+    textWeight - 100
+  );
+  const focusStartWeight = Math.min(
+    TYPOGRAPHY_STEPS.fontWeight.max,
+    textWeight + (activeFocus === 'strong' ? 175 : 100)
+  );
   const [fontSize, setFontSize] = useState(
     typographyDefaults.fontSize ?? TYPOGRAPHY_STEPS.fontSize.def
   );
@@ -1440,9 +1451,13 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
           cursor: pointer;
           transition: background-color 0.2s;
         }
+        .epub-content span[data-ov-focus-run] {
+          all: unset;
+          font-weight: ${focusBodyWeight} !important;
+        }
         .epub-content span[data-ov-focus] {
           all: unset;
-          font-weight: ${Math.min(900, fontWeight + (activeFocus === 'strong' ? 340 : 200))} !important;
+          font-weight: ${focusStartWeight} !important;
         }
         /* Hover tint only where there is a real pointer: on touch screens
            it would stick to the last tapped paragraph. */
@@ -1532,9 +1547,7 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
           lineHeight: lineHeight,
           letterSpacing: `${letterSpacing}em`,
           wordSpacing: `${wordSpacing}em`,
-          // Light-on-dark text renders visually heavier; compensate so the
-          // dark theme keeps the same apparent weight.
-          fontWeight: theme.dark ? Math.max(300, fontWeight - 25) : fontWeight,
+          fontWeight: textWeight,
         }}
       >
         {isLoading && (

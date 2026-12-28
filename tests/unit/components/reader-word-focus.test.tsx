@@ -52,6 +52,10 @@ describe('English word starts', () => {
     const html = root.innerHTML;
     applyWordFocus(root, 'strong');
     expect(starts(root)).toEqual(['R', 'ea', 'd', 'i', 'rain']);
+    // The suffix after <i>rain</i> gets the lighter weight as well.
+    expect(root.querySelector('i + [data-ov-focus-run]')).toHaveTextContent(
+      'fall.'
+    );
     clearWordFocus(root);
     expect(root.innerHTML).toBe(html);
   });
@@ -67,6 +71,10 @@ describe('English word starts', () => {
       </p><pre lang="en">another example</pre>`;
     applyWordFocus(root, 'light');
     expect(starts(root)).toEqual(['Re']);
+    expect(root.querySelectorAll('[data-ov-focus-run]')).toHaveLength(1);
+    expect(root.querySelector('[data-ov-focus-run]')).toHaveTextContent(
+      'Reading'
+    );
   });
 });
 
@@ -142,6 +150,7 @@ describe('reader word focus', () => {
       screen.getByRole('button', { name: en.reader.resetToDefault })
     );
     expect(starts(again.container)).toEqual([]);
+    expect(again.container.querySelector('[data-ov-focus-run]')).toBeNull();
     expect(again.container.querySelector('em')?.innerHTML).toBe('well');
   });
 

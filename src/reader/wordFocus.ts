@@ -30,27 +30,30 @@ function emphasize(nodes: Text[], level: Exclude<WordFocus, 'off'>) {
   let index = 0;
   let offset = 0;
   for (const node of nodes) {
-    if (index === prefixes.length) break;
     const end = offset + node.length;
-    let fragment: DocumentFragment | undefined;
+    if (!/[a-z]/i.test(node.data)) {
+      offset = end;
+      continue;
+    }
+    // Scope the lighter weight to this English text node. Styling its
+    // paragraph would also lighten embedded translations, code and notes.
+    const run = node.ownerDocument.createElement('span');
+    run.dataset.ovFocusRun = '';
     let cursor = 0;
     while (index < prefixes.length && prefixes[index][0] < end) {
       const [from, to] = prefixes[index];
       const start = Math.max(0, from - offset);
-      fragment ??= node.ownerDocument.createDocumentFragment();
-      if (start > cursor) fragment.append(node.data.slice(cursor, start));
+      if (start > cursor) run.append(node.data.slice(cursor, start));
       const span = node.ownerDocument.createElement('span');
       span.dataset.ovFocus = '';
       cursor = Math.min(to, end) - offset;
       span.textContent = node.data.slice(start, cursor);
-      fragment.append(span);
+      run.append(span);
       if (to > end) break;
       index++;
     }
-    if (fragment) {
-      if (cursor < node.length) fragment.append(node.data.slice(cursor));
-      node.replaceWith(fragment);
-    }
+    if (cursor < node.length) run.append(node.data.slice(cursor));
+    node.replaceWith(run);
     offset = end;
   }
 }
@@ -83,7 +86,7 @@ const skip = [
   '[hidden]',
   '[data-ov-hidden]',
   '[data-ov-note]',
-  '[data-ov-focus]',
+  '[data-ov-focus-run]',
 ].join(',');
 
 /** Run after the reader has recorded its XPaths and original HTML. A
@@ -117,7 +120,8 @@ export function applyWordFocus(root: HTMLElement, level: WordFocus) {
 }
 
 export function clearWordFocus(root: HTMLElement) {
-  const starts = root.querySelectorAll('span[data-ov-focus]');
-  starts.forEach((start) => start.replaceWith(...Array.from(start.childNodes)));
-  if (starts.length) root.normalize();
+  // Each wrapper replaces exactly one text node, never an EPUB element.
+  root.querySelectorAll('span[data-ov-focus-run]').forEach((run) => {
+    run.replaceWith(run.textContent ?? '');
+  });
 }
