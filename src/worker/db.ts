@@ -506,11 +506,12 @@ export async function searchBookV2(
               json_extract(je.value, '$.xpath') AS xpath,
               json_extract(je.value, '$.text') AS original_text,
               NULL AS translated_text
-       FROM chapters_v2 c, json_each(c.text_nodes_json) je
+       FROM chapters_v2 c
+       LEFT JOIN original_chapter_parts p ON p.chapter_id = c.id AND p.kind = 'search'
+       JOIN json_each(COALESCE(p.content, c.text_nodes_json)) je
        WHERE c.book_id = ?
-         AND c.text_nodes_json IS NOT NULL
          AND json_extract(je.value, '$.text') LIKE ? ESCAPE '\\'
-       ORDER BY c.order_index ASC,
+       ORDER BY c.order_index ASC, p.part_index ASC,
                 CAST(json_extract(je.value, '$.orderIndex') AS INTEGER) ASC
        LIMIT ? OFFSET ?`
     )
@@ -586,6 +587,16 @@ export async function getChapterContentV2(
 
   // Get raw_html from database or construct from translations
   let rawHtml = (chapter as any).raw_html;
+
+  // Join in JS: doing this with group_concat would hit D1's string limit
+  // again. Existing chapters with inline HTML need no additional query.
+  if (rawHtml == null && String(book.language_pair).endsWith('-none')) {
+    const parts = await db.prepare(
+      `SELECT content FROM original_chapter_parts
+       WHERE chapter_id = ? AND kind = 'html' ORDER BY part_index`
+    ).bind(chapter.id).all<{ content: string }>();
+    rawHtml = parts.results?.map((part) => part.content).join('');
+  }
 
   // If raw_html is not available (too large during import), construct from translations
   if (!rawHtml || rawHtml.length === 0) {

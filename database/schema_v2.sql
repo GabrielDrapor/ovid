@@ -30,6 +30,15 @@ CREATE TABLE IF NOT EXISTS chapters_v2 (
     UNIQUE(book_id, chapter_number)
 );
 
+-- Original-only chapters that exceed a single D1 row, in reading order.
+CREATE TABLE IF NOT EXISTS original_chapter_parts (
+    chapter_id INTEGER NOT NULL REFERENCES chapters_v2(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('html', 'search')),
+    part_index INTEGER NOT NULL,
+    content TEXT NOT NULL,
+    PRIMARY KEY (chapter_id, kind, part_index)
+);
+
 -- XPath-based translations
 CREATE TABLE IF NOT EXISTS translations_v2 (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

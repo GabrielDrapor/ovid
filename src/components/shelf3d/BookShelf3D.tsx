@@ -19,6 +19,11 @@ import {
   TranslationProgress,
 } from './types';
 import {
+  bookFailureKey,
+  isBookImportPending,
+  needsTranslationDrive,
+} from './bookStatus';
+import {
   BAY_PITCH,
   BOOK_DEPTH,
   BOOK_GAP,
@@ -132,13 +137,6 @@ function toUploadTarget(target: PlacedUploadTarget): ShelfUploadTarget {
 
 const DRAG_START_PX_MOUSE = 6;
 const DRAG_START_PX_TOUCH = 10;
-
-// Only an in-flight import gates interaction; a 'ready' book missing
-// cover/spine art (e.g. generation failed server-side) renders with fallback
-// textures and stays readable.
-function isBookImportPending(book: Book): boolean {
-  return book.status === 'processing';
-}
 
 /** Ribbon bookmark on the last-read book. */
 const RIBBON_RED = '#a63d2b';
@@ -2511,8 +2509,7 @@ const BookShelf3D: React.FC<BookShelf3DProps> = ({
                     <span className="closet3d-panel-entry">
                       {tp?.phase === 'glossary'
                         ? t.closet.extractingGlossary
-                        : selectedBook.status === 'processing' &&
-                            !selectedBook.language_pair?.endsWith('-none')
+                        : needsTranslationDrive(selectedBook)
                           ? t.closet.translating
                           : t.closet.preparingArtwork}
                     </span>
@@ -2526,7 +2523,7 @@ const BookShelf3D: React.FC<BookShelf3DProps> = ({
                 {t.closet.statusField}
               </span>
               <span className="closet3d-panel-entry closet3d-panel-red">
-                {t.shelf.translationFailed}
+                {t.shelf[bookFailureKey(selectedBook)]}
               </span>
             </div>
           ) : (

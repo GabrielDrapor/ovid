@@ -34,6 +34,7 @@ export const zh: Messages = {
       `《${title.replace(/^《(.*)》$/, '$1')}》会从书架上移除，删除后无法恢复。`,
     loadFailedTitle: '书架没能加载出来',
     loadFailedMessage: '请检查网络后重试。',
+    importFailed: '导入失败',
     translationFailed: '翻译失败',
     translating: '翻译中…',
     translatingProgress: (done: number, total: number, pct: number) =>

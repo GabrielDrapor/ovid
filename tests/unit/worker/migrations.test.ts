@@ -2,13 +2,19 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const MIGRATIONS_TABLE_SQL = 'CREATE TABLE IF NOT EXISTS _migrations';
 
-function createMockDB(options: { failMigrationsTable?: () => boolean } = {}) {
+function createMockDB(
+  options: {
+    failMigrationsTable?: () => boolean;
+    onRun?: (sql: string) => void;
+  } = {}
+) {
   const prepare = vi.fn((sql: string) => {
     const statement = {
       bind: vi.fn().mockReturnThis(),
       first: vi.fn().mockResolvedValue(null),
       all: vi.fn().mockResolvedValue({ results: [] }),
       run: vi.fn(async () => {
+        options.onRun?.(sql);
         if (
           sql.includes(MIGRATIONS_TABLE_SQL) &&
           options.failMigrationsTable?.()
@@ -104,6 +110,34 @@ describe('worker migrations', () => {
     expect(response.status).toBe(302);
     expect(env.ASSETS.fetch).toHaveBeenCalledTimes(1);
     expect(db.prepare).not.toHaveBeenCalled();
+  });
+
+  it('retries a failed search table creation even when preexisting columns are present', async () => {
+    const worker = await loadWorker();
+    let creates = 0;
+    const db = createMockDB({
+      onRun(sql) {
+        if (sql.includes('ADD COLUMN text_nodes_json')) {
+          throw new Error('D1_ERROR: duplicate column name: text_nodes_json');
+        }
+        if (
+          sql.includes('CREATE TABLE IF NOT EXISTS original_chapter_parts') &&
+          ++creates === 1
+        ) {
+          throw new Error('D1_ERROR: Network connection lost.');
+        }
+      },
+    });
+    const env = createEnv(db);
+    const request = () =>
+      worker.fetch(
+        new Request('https://ovid.ink/api/does-not-exist'),
+        env,
+        ctx
+      );
+    expect((await request()).status).toBe(503);
+    expect((await request()).status).toBe(404);
+    expect(creates).toBe(2);
   });
 
   it('returns a JSON 503 when migrations fail and retries on a later request', async () => {

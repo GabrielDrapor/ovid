@@ -32,6 +32,7 @@ export const en = {
       `“${title}” will be removed from your shelf. This can't be undone.`,
     loadFailedTitle: "Couldn't load the shelf",
     loadFailedMessage: 'Check your connection and try again.',
+    importFailed: 'Import failed',
     translationFailed: 'Translation failed',
     translating: 'Translating…',
     translatingProgress: (done: number, total: number, pct: number) =>

@@ -158,6 +158,52 @@ export function scopeEpubStyles(css: string): string {
   });
 }
 
+const blockTags = new Set([
+  'p',
+  'div',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'li',
+  'blockquote',
+  'pre',
+  'td',
+  'th',
+  'dt',
+  'dd',
+  'figcaption',
+  'article',
+  'section',
+  'aside',
+  'header',
+  'footer',
+]);
+
+// Number siblings once per parent, using the same tag-relative indices as
+// the EPUB parser. Walking back over preceding siblings for every paragraph
+// can take seconds on a long dictionary chapter.
+function walkReaderBlocks(
+  root: HTMLElement,
+  visit: (element: HTMLElement, xpath: string) => boolean
+) {
+  function walk(parent: Element, path: string) {
+    const counts = new Map<string, number>();
+    for (let el = parent.firstElementChild; el; el = el.nextElementSibling) {
+      const tag = el.tagName.toLowerCase();
+      if (tag === 'script' || tag === 'style') continue;
+      const index = (counts.get(tag) ?? 0) + 1;
+      counts.set(tag, index);
+      const xpath = path + '/' + tag + '[' + index + ']';
+      if (blockTags.has(tag) && visit(el as HTMLElement, xpath)) continue;
+      if (el.firstElementChild) walk(el, xpath);
+    }
+  }
+  walk(root.querySelector('body') || root, '/body[1]');
+}
+
 export const TYPOGRAPHY_KEY = 'ovid_typography';
 
 export interface TypographySettings {
@@ -477,18 +523,9 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
   // Footnote/endnote popover (opened by tapping an a[data-ov-note] marker)
   const [notePopover, setNotePopover] = useState<NotePopoverState | null>(null);
 
-  // Track the topmost visible element for progress saving
-  const visibleXpathRef = useRef<string | undefined>(undefined);
   const progressCallbackRef = useRef(onProgressChange);
   progressCallbackRef.current = onProgressChange;
 
-  // Set of all currently-visible xpaths (kept up to date across observer callbacks)
-  const visibleXpathsSetRef = useRef<Set<string>>(new Set());
-
-  // Debounce timer for progress updates
-  const progressTimerRef = useRef<NodeJS.Timeout | null>(null);
-
-  // Track when translations have been applied (for observer setup timing)
   const [translationsReady, setTranslationsReady] = useState(0);
 
   /**
@@ -540,31 +577,6 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
       translationMap.set(t.xpath, t);
     }
 
-    // Block-level elements we're tracking
-    const blockTags = new Set([
-      'p',
-      'div',
-      'h1',
-      'h2',
-      'h3',
-      'h4',
-      'h5',
-      'h6',
-      'li',
-      'blockquote',
-      'pre',
-      'td',
-      'th',
-      'dt',
-      'dd',
-      'figcaption',
-      'article',
-      'section',
-      'aside',
-      'header',
-      'footer',
-    ]);
-
     // First, try to match by data-xpath attribute (for fallback reconstructed HTML)
     const elementsWithXpath =
       contentRef.current.querySelectorAll('[data-xpath]');
@@ -599,80 +611,24 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
       return;
     }
 
-    // Walk the DOM and find block elements matching our XPaths
-    const walkAndMap = (node: Node, pathSegments: string[]) => {
-      if (node.nodeType === Node.ELEMENT_NODE) {
-        const el = node as HTMLElement;
-        const nodeName = el.tagName.toLowerCase();
-
-        // Skip script and style
-        if (nodeName === 'script' || nodeName === 'style') return;
-
-        // Count element index among siblings of same name
-        let elementIndex = 1;
-        let sibling: Node | null = node.previousSibling;
-        while (sibling) {
-          if (sibling.nodeType === Node.ELEMENT_NODE) {
-            const sibEl = sibling as Element;
-            if (sibEl.tagName.toLowerCase() === nodeName) {
-              elementIndex++;
-            }
-          }
-          sibling = sibling.previousSibling;
-        }
-
-        const currentPath = [...pathSegments, `${nodeName}[${elementIndex}]`];
-        const xpath = '/' + currentPath.join('/');
-
-        // Check if this element has a translation
-        const translation = translationMap.get(xpath);
-        if (translation && blockTags.has(nodeName)) {
-          elementsRef.current.set(xpath, {
-            element: el,
-            // Store the actual innerHTML to preserve formatting (em, i, strong, etc.)
-            originalHtml: el.innerHTML,
-            translated: translation.translated_text,
-            showingOriginal: true, // Will be set by updateAllElements
-            noteRefChunks: collectNoteRefChunks(el),
-          });
-
-          // Make element clickable
-          el.setAttribute('data-bilingual', 'true');
-          el.style.cursor = 'pointer';
-          el.addEventListener('click', (e) => {
-            e.stopPropagation();
-            toggleElement(xpath);
-          });
-
-          // Don't recurse into matched block elements
-          return;
-        }
-
-        // Process children for non-matched elements
-        const children = node.childNodes;
-        for (let i = 0; i < children.length; i++) {
-          walkAndMap(children[i], currentPath);
-        }
-      }
-    };
-
-    // Find the starting point - either body element or contentDiv
-    const contentDiv = contentRef.current;
-    const bodyElement: Element | null = contentDiv.querySelector('body');
-    const startingPoint = bodyElement || contentDiv;
-
-    // Walk from the starting point
-    const children = startingPoint.childNodes;
-    for (let i = 0; i < children.length; i++) {
-      const child = children[i];
-      if (child.nodeType === Node.ELEMENT_NODE) {
-        const el = child as Element;
-        const nodeName = el.tagName.toLowerCase();
-        if (nodeName === 'script' || nodeName === 'style') continue;
-
-        walkAndMap(child, ['body[1]']);
-      }
-    }
+    walkReaderBlocks(contentRef.current, (el, xpath) => {
+      const translation = translationMap.get(xpath);
+      if (!translation) return false;
+      elementsRef.current.set(xpath, {
+        element: el,
+        originalHtml: el.innerHTML,
+        translated: translation.translated_text,
+        showingOriginal: true,
+        noteRefChunks: collectNoteRefChunks(el),
+      });
+      el.setAttribute('data-bilingual', 'true');
+      el.style.cursor = 'pointer';
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleElement(xpath);
+      });
+      return true;
+    });
 
     // Initialize elements to match the current showOriginal state
     updateAllElements(showOriginalRef.current);
@@ -877,30 +833,6 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
     if (!contentRef.current) return;
     elementsRef.current.clear();
 
-    const blockTags = new Set([
-      'p',
-      'div',
-      'h1',
-      'h2',
-      'h3',
-      'h4',
-      'h5',
-      'h6',
-      'li',
-      'blockquote',
-      'pre',
-      'td',
-      'th',
-      'dt',
-      'dd',
-      'figcaption',
-      'article',
-      'section',
-      'aside',
-      'header',
-      'footer',
-    ]);
-
     const hasBlockDescendant = (el: Element): boolean => {
       for (const child of Array.from(el.children)) {
         if (blockTags.has(child.tagName.toLowerCase())) return true;
@@ -927,55 +859,17 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
       return;
     }
 
-    const walk = (node: Node, pathSegments: string[]) => {
-      if (node.nodeType !== Node.ELEMENT_NODE) return;
-      const el = node as HTMLElement;
-      const nodeName = el.tagName.toLowerCase();
-      if (nodeName === 'script' || nodeName === 'style') return;
-
-      let elementIndex = 1;
-      let sibling: Node | null = node.previousSibling;
-      while (sibling) {
-        if (sibling.nodeType === Node.ELEMENT_NODE) {
-          const sibEl = sibling as Element;
-          if (sibEl.tagName.toLowerCase() === nodeName) elementIndex++;
-        }
-        sibling = sibling.previousSibling;
-      }
-
-      const currentPath = [...pathSegments, `${nodeName}[${elementIndex}]`];
-      const xpath = '/' + currentPath.join('/');
-
-      if (blockTags.has(nodeName) && !hasBlockDescendant(el)) {
-        elementsRef.current.set(xpath, {
-          element: el,
-          originalHtml: '',
-          translated: '',
-          showingOriginal: true,
-          noteRefChunks: [],
-        });
-        return; // Leaf block — don't recurse
-      }
-
-      const children = node.childNodes;
-      for (let i = 0; i < children.length; i++) {
-        walk(children[i], currentPath);
-      }
-    };
-
-    const contentDiv = contentRef.current;
-    const bodyElement: Element | null = contentDiv.querySelector('body');
-    const startingPoint = bodyElement || contentDiv;
-    const children = startingPoint.childNodes;
-    for (let i = 0; i < children.length; i++) {
-      const child = children[i];
-      if (child.nodeType === Node.ELEMENT_NODE) {
-        const el = child as Element;
-        const nodeName = el.tagName.toLowerCase();
-        if (nodeName === 'script' || nodeName === 'style') continue;
-        walk(child, ['body[1]']);
-      }
-    }
+    walkReaderBlocks(contentRef.current, (el, xpath) => {
+      if (hasBlockDescendant(el)) return false;
+      elementsRef.current.set(xpath, {
+        element: el,
+        originalHtml: '',
+        translated: '',
+        showingOriginal: true,
+        noteRefChunks: [],
+      });
+      return true;
+    });
   }, []);
 
   // Apply translations (or just register elements for tracking) when content
@@ -1006,67 +900,38 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
   useEffect(() => {
     if (!translationsReady || elementsRef.current.size === 0) return;
 
-    // Reset the visible set when observer is (re-)created
-    visibleXpathsSetRef.current.clear();
+    // Each observer owns its chapter's lookup. The first callback can
+    // contain thousands of entries, including every off-screen paragraph.
+    const locations = new Map<Element, { xpath: string; index: number }>();
+    const visible = new Set<Element>();
+    let lastXpath: string | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
 
     const observer = new IntersectionObserver(
       (entries) => {
-        // Update the persistent set of visible xpaths
-        entries.forEach((entry) => {
-          // Resolve xpath for this entry's target
-          let entryXpath: string | undefined;
-          elementsRef.current.forEach((data, xpath) => {
-            if (data.element === entry.target) entryXpath = xpath;
-          });
-          if (!entryXpath) return;
-
-          if (entry.isIntersecting) {
-            visibleXpathsSetRef.current.add(entryXpath);
-          } else {
-            visibleXpathsSetRef.current.delete(entryXpath);
-          }
+        entries.forEach(({ target, isIntersecting }) => {
+          if (isIntersecting) visible.add(target);
+          else visible.delete(target);
         });
 
-        // Find the topmost visible element from the full set
-        let topmostXpath: string | undefined;
-        let topmostTop = Infinity;
-
-        visibleXpathsSetRef.current.forEach((xpath) => {
-          const data = elementsRef.current.get(xpath);
-          if (!data) return;
-          const rect = data.element.getBoundingClientRect();
-          if (rect.top < topmostTop && rect.top >= -rect.height / 2) {
-            topmostTop = rect.top;
-            topmostXpath = xpath;
+        let topmost: Element | undefined;
+        let top = Infinity;
+        visible.forEach((element) => {
+          const rect = element.getBoundingClientRect();
+          if (rect.top < top && rect.top >= -rect.height / 2) {
+            top = rect.top;
+            topmost = element;
           }
         });
-
-        // Update visible xpath if changed
-        if (topmostXpath && topmostXpath !== visibleXpathRef.current) {
-          visibleXpathRef.current = topmostXpath;
-
-          // Compute chapter fraction: position of this element among all tracked elements
-          const totalElements = elementsRef.current.size;
-          const elementIndex = Array.from(elementsRef.current.keys()).indexOf(
-            topmostXpath
-          );
-          const chapterFraction =
-            totalElements > 1 ? elementIndex / (totalElements - 1) : 0;
-
-          // Debounced callback - wait 1s of stability before reporting
-          if (progressTimerRef.current) {
-            clearTimeout(progressTimerRef.current);
-          }
-          const capturedFraction = chapterFraction;
-          progressTimerRef.current = setTimeout(() => {
-            if (progressCallbackRef.current && visibleXpathRef.current) {
-              progressCallbackRef.current(
-                visibleXpathRef.current,
-                capturedFraction
-              );
-            }
-          }, 1000);
-        }
+        const location = topmost && locations.get(topmost);
+        if (!location || location.xpath === lastXpath) return;
+        lastXpath = location.xpath;
+        const fraction =
+          locations.size > 1 ? location.index / (locations.size - 1) : 0;
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          progressCallbackRef.current?.(location.xpath, fraction);
+        }, 1000);
       },
       {
         root: null, // viewport
@@ -1075,16 +940,14 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
       }
     );
 
-    // Observe all bilingual elements
-    elementsRef.current.forEach((data) => {
-      observer.observe(data.element);
+    elementsRef.current.forEach(({ element }, xpath) => {
+      locations.set(element, { xpath, index: locations.size });
+      observer.observe(element);
     });
 
     return () => {
       observer.disconnect();
-      if (progressTimerRef.current) {
-        clearTimeout(progressTimerRef.current);
-      }
+      clearTimeout(timer);
     };
   }, [translationsReady]);
 
