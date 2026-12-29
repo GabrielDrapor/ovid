@@ -255,9 +255,8 @@ export async function faceMeanColor(templateCover: Buffer): Promise<RGB> {
  * light background (or a big black-and-white photo) is the background — a
  * cream cover with green typography came out cream, a burlap cover with a
  * grayscale photo came out gray. Instead: consider only chromatic pixels
- * (HSV saturation ≥ 0.2, value inside [0.12, 0.97] to drop near-black and
- * blown-out whites), weight them by saturation, and take the weighted mean
- * colour of the winning hue bin. Covers that are genuinely monochrome (< 3%
+ * (HSV saturation ≥ 0.2, value ≥ 0.12), weight them by saturation, and take
+ * the weighted mean of the winning hue bin. Monochrome covers (< 3%
  * chromatic pixels) fall back to the raw dominant, which the tint clamp then
  * keeps neutral.
  */
@@ -285,7 +284,8 @@ export async function salientCoverColor(cover: Buffer): Promise<RGB> {
     const min = Math.min(r, g, b);
     const v = max / 255;
     const sat = max === 0 ? 0 : (max - min) / max;
-    if (sat < 0.2 || v < 0.12 || v > 0.97) continue;
+    // Saturation excludes white. Pure red and blue also have maximum value.
+    if (sat < 0.2 || v < 0.12) continue;
     chromatic++;
     const bin = Math.min(BINS - 1, Math.floor(rgbToHsl({ r, g, b }).h * BINS));
     weight[bin] += sat;

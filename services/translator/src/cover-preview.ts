@@ -81,14 +81,14 @@ export const PREVIEW_HTML = `<!DOCTYPE html>
   body {
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     background: #1a1a2e; color: #e0e0e0;
-    min-height: 100vh; padding: 2rem;
+    max-width: 1120px; margin: auto; padding: clamp(1rem, 3vw, 2rem);
   }
   h1 { font-size: 1.5rem; margin-bottom: 0.5rem; color: #fff; }
-  .sub { font-size: 0.85rem; color: #888; margin-bottom: 1.5rem; }
-  .form { display: flex; gap: 0.75rem; margin-bottom: 2rem; flex-wrap: wrap; align-items: center; }
+  .sub { font-size: 0.9rem; line-height: 1.5; color: #bcbdd0; margin-bottom: 1.5rem; }
+  .form { display: flex; gap: 0.75rem; margin-bottom: 1rem; flex-wrap: wrap; align-items: center; }
   input[type=file] {
     padding: 0.5rem; border-radius: 8px; border: 1px dashed #445;
-    background: #16213e; color: #ccc; font-size: 0.9rem; flex: 1; min-width: 260px;
+    background: #16213e; color: #ccc; font-size: 0.9rem; flex: 1; min-width: 0;
   }
   button {
     padding: 0.6rem 1.5rem; border-radius: 8px; border: none;
@@ -103,32 +103,44 @@ export const PREVIEW_HTML = `<!DOCTYPE html>
   .status.success { background: #1a3c2a; color: #4ecca3; }
   .meta {
     background: #0f3460; padding: 0.75rem 1rem; border-radius: 8px;
-    font-size: 0.85rem; margin-bottom: 1rem; line-height: 1.6;
+    font-size: 0.85rem; margin-bottom: 1rem; line-height: 1.6; overflow-wrap: anywhere;
   }
   .meta span { color: #7ec8e3; }
   .swatch {
     display: inline-block; width: 14px; height: 14px; border-radius: 3px;
     vertical-align: -2px; margin-right: 4px; border: 1px solid rgba(255,255,255,0.25);
   }
-  table { border-collapse: collapse; margin-bottom: 1.5rem; font-size: 0.85rem; }
-  th, td { padding: 0.35rem 0.9rem; text-align: left; border-bottom: 1px solid #223; }
-  th { color: #889; font-weight: 600; text-transform: uppercase; font-size: 0.72rem; letter-spacing: 0.05em; }
+  .comparison { display: flex; flex-wrap: wrap; gap: 1.5rem; }
+  #candidates { flex: 1 1 320px; min-width: 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+  th, td { padding: 0.65rem 0.3rem; text-align: left; border-bottom: 1px solid #373746; }
+  th { color: #bcbdd0; font-weight: 600; text-transform: uppercase; font-size: 0.72rem; letter-spacing: 0.05em; }
+  th:last-child, td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
   tr.chosen td { color: #4ecca3; font-weight: 600; }
-  .results { display: flex; gap: 2rem; flex-wrap: wrap; align-items: flex-start; }
+  .results {
+    flex: 2 1 530px; display: grid; gap: 0.75rem; min-width: 0;
+    grid-template-columns: 2fr 1fr 1fr;
+  }
   .card {
-    background: #16213e; border-radius: 12px; padding: 1rem;
+    background: #16213e; border-radius: 12px; padding: 1rem 0.5rem; min-width: 0;
     display: flex; flex-direction: column; align-items: center; gap: 0.75rem;
   }
-  .card h3 { font-size: 0.9rem; color: #999; text-transform: uppercase; letter-spacing: 0.05em; }
-  .card img { border-radius: 4px; }
-  .card .none { color: #667; font-size: 0.85rem; padding: 2rem 1rem; }
-  .cover-img { max-height: 320px; max-width: 300px; }
-  .spine-img { height: 320px; }
+  .card h3 { font-size: 0.8rem; color: #bcbdd0; text-transform: uppercase; letter-spacing: 0.05em; text-align: center; }
+  .card img { border-radius: 4px; max-width: 100%; height: 320px; object-fit: contain; }
+  .card .none { color: #bcbdd0; font-size: 0.85rem; padding: 2rem 1rem; }
+  @media (max-width: 600px) {
+    .results { grid-template-columns: 1.8fr 1fr 1fr; gap: 0.35rem; }
+    .card { padding: 0.6rem 0.25rem; gap: 0.35rem; }
+    .card h3 { font-size: 0.65rem; line-height: 1.35; min-height: 2.7em; }
+    .card img { height: min(50vw, 265px); }
+    th, td { padding-inline: 0.1rem; font-size: 0.74rem; }
+    .card .none { padding: 0.5rem; text-align: center; }
+  }
 </style>
 </head>
 <body>
 <h1>Cover Preview</h1>
-<div class="sub">Upload an EPUB — shows its raw embedded cover next to two generated spines: nearest existing cloth (方案1) and cover-tinted cloth (方案2). Title is NOT LLM-sanitized here.</div>
+<div class="sub">Upload an EPUB to compare the nearest cloth template with a tinted spine. The preview uses the title from the EPUB.</div>
 
 <div class="form">
   <input id="file" type="file" accept=".epub,application/epub+zip">
@@ -137,12 +149,42 @@ export const PREVIEW_HTML = `<!DOCTYPE html>
 
 <div id="status"></div>
 <div id="meta"></div>
-<div id="candidates"></div>
-<div id="results" class="results"></div>
+<div class="comparison">
+  <div id="results" class="results"></div>
+  <div id="candidates"></div>
+</div>
 
 <script>
+// append() treats strings from the EPUB and template manifest as text.
+function element(tag, ...children) {
+  const el = document.createElement(tag);
+  el.append(...children);
+  return el;
+}
+
 function rgbCss(c) { return 'rgb(' + c.r + ',' + c.g + ',' + c.b + ')'; }
-function swatch(c) { return '<span class="swatch" style="background:' + rgbCss(c) + '"></span>'; }
+function swatch(c) {
+  const dot = element('span');
+  dot.className = 'swatch';
+  dot.style.backgroundColor = rgbCss(c);
+  return dot;
+}
+
+function imageCard(label, uri) {
+  const card = element('div', element('h3', label));
+  card.className = 'card';
+  if (uri) {
+    const img = element('img');
+    img.src = uri;
+    img.alt = label;
+    card.append(img);
+  } else {
+    const placeholder = element('div', 'No embedded cover in this EPUB');
+    placeholder.className = 'none';
+    card.append(placeholder);
+  }
+  return card;
+}
 
 async function generate() {
   const fileInput = document.getElementById('file');
@@ -159,9 +201,9 @@ async function generate() {
   btn.textContent = 'Composing...';
   status.className = 'status loading';
   status.textContent = 'Parsing EPUB and composing images...';
-  meta.innerHTML = '';
-  candidates.innerHTML = '';
-  results.innerHTML = '';
+  meta.replaceChildren();
+  candidates.replaceChildren();
+  results.replaceChildren();
 
   const start = Date.now();
 
@@ -181,47 +223,44 @@ async function generate() {
     status.className = 'status success';
     status.textContent = 'Composed in ' + elapsed + 's';
 
-    let m = '<b>' + data.title + '</b> — ' + (data.author || 'unknown author') +
-      ' · spine title: <span>' + data.spineTitle + '</span>' +
-      ' · thickness: <span>' + data.spineThickness.toFixed(2) + '×</span>';
+    meta.className = 'meta';
+    meta.append(
+      element('b', data.title), ' — ', data.author || 'unknown author',
+      ' · spine title: ', element('span', data.spineTitle),
+      ' · thickness: ', element('span', data.spineThickness.toFixed(2) + '×'),
+      element('br')
+    );
     if (data.dominant) {
-      m += '<br>Cover salient colour: ' + swatch(data.dominant) +
-        '<span>rgb(' + data.dominant.r + ',' + data.dominant.g + ',' + data.dominant.b + ')</span>' +
-        ' → matched template: <span>' + data.chosenColor + '</span>';
-      if (data.tint) {
-        m += ' · cloth tint: ' + swatch(data.tint) +
-          '<span>rgb(' + data.tint.r + ',' + data.tint.g + ',' + data.tint.b + ')</span>';
+      meta.append('Cover colour ', swatch(data.dominant), element('span', rgbCss(data.dominant)),
+        ' → template ', element('span', data.chosenColor));
+      if (data.tint && data.spineTinted) {
+        meta.append(' · cloth tint ', swatch(data.tint), element('span', rgbCss(data.tint)));
       }
     } else {
-      m += '<br>No embedded cover — template chosen at random: <span>' + data.chosenColor + '</span>';
+      meta.append('No embedded cover. Random template ', element('span', data.chosenColor));
     }
-    meta.className = 'meta';
-    meta.innerHTML = m;
 
     if (data.candidates && data.candidates.length) {
-      let rows = '';
-      data.candidates.forEach(function (c) {
-        rows += '<tr class="' + (c.key === data.chosenColor ? 'chosen' : '') + '">' +
-          '<td>' + swatch(c.rgb) + c.key + '</td>' +
-          '<td>rgb(' + c.rgb.r + ',' + c.rgb.g + ',' + c.rgb.b + ')</td>' +
-          '<td>' + c.distance.toFixed(1) + '</td></tr>';
-      });
-      candidates.innerHTML =
-        '<table><tr><th>Template</th><th>Cloth colour</th><th>Distance</th></tr>' + rows + '</table>';
+      const table = element('table', element('tr',
+        element('th', 'Template'), element('th', 'Cloth colour'), element('th', 'Distance')));
+      for (const c of data.candidates) {
+        const row = element('tr',
+          element('td', swatch(c.rgb), c.key),
+          element('td', rgbCss(c.rgb)),
+          element('td', c.distance.toFixed(1)));
+        if (c.key === data.chosenColor) row.className = 'chosen';
+        table.append(row);
+      }
+      candidates.append(table);
     }
 
-    results.innerHTML =
-      '<div class="card"><h3>Extracted cover</h3>' +
-        (data.originalCover
-          ? '<img class="cover-img" src="' + data.originalCover + '">'
-          : '<div class="none">No embedded cover in this EPUB</div>') +
-      '</div>' +
-      '<div class="card"><h3>Spine — nearest cloth (方案1)</h3>' +
-        '<img class="spine-img" src="' + data.spine + '"></div>' +
-      (data.spineTinted
-        ? '<div class="card"><h3>Spine — cover-tinted cloth (方案2)</h3>' +
-          '<img class="spine-img" src="' + data.spineTinted + '"></div>'
-        : '');
+    results.append(
+      imageCard('Extracted cover', data.originalCover),
+      imageCard(data.candidates?.length ? 'Nearest cloth' : 'Random cloth', data.spine)
+    );
+    if (data.spineTinted) {
+      results.append(imageCard('Tinted cloth', data.spineTinted));
+    }
   } catch (err) {
     status.className = 'status error';
     status.textContent = err.message;

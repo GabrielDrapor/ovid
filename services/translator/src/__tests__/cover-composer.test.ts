@@ -297,6 +297,20 @@ describe('template colour matching (cover dominant → nearest cloth)', () => {
     { key: 'slate', rgb: { r: 40, g: 42, b: 46 } },
   ];
 
+  it.each([
+    ['#f70000', 'burgundy'],
+    ['#f80000', 'burgundy'],
+    ['#ff0000', 'burgundy'],
+    ['#0000ff', 'navy'],
+  ])('keeps a saturated %s accent on white', async (accent, expected) => {
+    const svg = `<svg width="320" height="480" xmlns="http://www.w3.org/2000/svg">
+      <rect width="320" height="480" fill="white"/>
+      <rect width="80" height="480" fill="${accent}"/>
+    </svg>`;
+    const color = await salientCoverColor(Buffer.from(svg));
+    expect(nearestColorKey(color, CLOTHS)).toBe(expected);
+  });
+
   it('nearestColorKey picks the intuitively matching cloth', () => {
     expect(nearestColorKey({ r: 30, g: 60, b: 120 }, CLOTHS)).toBe('navy');
     expect(nearestColorKey({ r: 140, g: 40, b: 50 }, CLOTHS)).toBe('burgundy');
