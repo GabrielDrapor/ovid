@@ -1,8 +1,22 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, {
+  useState,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useCallback,
+} from 'react';
 import { getMessages, useI18n } from '../i18n';
 import { READER_THEMES, themeCssVars } from '../reader/themes';
 import { READER_FONTS, DEFAULT_FONT_ID, fontStack } from '../reader/fonts';
 import { useReaderTheme } from '../reader/useReaderTheme';
+import {
+  applyWordFocus,
+  clearWordFocus,
+  DEFAULT_WORD_FOCUS,
+  readWordFocus,
+  WordFocusSettings,
+} from '../reader/wordFocus';
+import WordFocusControls from './WordFocusControls';
 import { Icon, Spinner } from './Icon';
 import {
   hasOpenLayer,
@@ -206,7 +220,19 @@ function walkReaderBlocks(
 
 export const TYPOGRAPHY_KEY = 'ovid_typography';
 
-export interface TypographySettings {
+// An EPUB can mark a foreign passage on the paragraph or a containing
+// section, using either HTML lang or XML xml:lang.
+function passageLanguage(element: HTMLElement, root: HTMLElement | null) {
+  let current: HTMLElement | null = element;
+  while (current && current !== root) {
+    const lang = current.lang || current.getAttribute('xml:lang');
+    if (lang) return lang;
+    current = current.parentElement;
+  }
+  return undefined;
+}
+
+export interface TypographySettings extends Partial<WordFocusSettings> {
   paragraphSpacing?: number;
   lineHeight?: number;
   letterSpacing?: number;
@@ -318,6 +344,25 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isChaptersOpen, setIsChaptersOpen] = useState(false);
   const [typographyDefaults] = useState(loadTypographyDefaults);
+  const [focusSettings, setFocusSettings] = useState(() =>
+    readWordFocus(typographyDefaults)
+  );
+  const hasEnglish =
+    langsRef.current.src === 'en' || langsRef.current.tgt === 'en';
+  const activeFocus = hasEnglish ? focusSettings : DEFAULT_WORD_FOCUS;
+  const focusRef = useRef(activeFocus);
+  focusRef.current = activeFocus;
+  const topParagraph = useRef<Element | undefined>(undefined);
+  const focusAnchor = useRef<{ element: Element; top: number } | null>(null);
+  const changeWordFocus = (next: WordFocusSettings) => {
+    const element = topParagraph.current;
+    if (element)
+      focusAnchor.current = {
+        element,
+        top: element.getBoundingClientRect().top,
+      };
+    setFocusSettings(next);
+  };
   const [paragraphSpacing, setParagraphSpacing] = useState(
     typographyDefaults.paragraphSpacing ?? TYPOGRAPHY_STEPS.paragraphSpacing.def
   );
@@ -332,6 +377,17 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
   );
   const [fontWeight, setFontWeight] = useState(
     typographyDefaults.fontWeight ?? TYPOGRAPHY_STEPS.fontWeight.def
+  );
+  // Light text on a dark page appears heavier. Apply the same correction
+  // to both parts of a word without changing the saved type setting.
+  const textWeight = theme.dark ? Math.max(300, fontWeight - 25) : fontWeight;
+  const focusBodyWeight = Math.max(
+    TYPOGRAPHY_STEPS.fontWeight.min,
+    textWeight - 100
+  );
+  const focusStartWeight = Math.min(
+    TYPOGRAPHY_STEPS.fontWeight.max,
+    textWeight + (activeFocus.wordFocus === 'strong' ? 175 : 100)
   );
   const [fontSize, setFontSize] = useState(
     typographyDefaults.fontSize ?? TYPOGRAPHY_STEPS.fontSize.def
@@ -485,12 +541,14 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
           fontWeight,
           fontSize,
           indentParagraphs: indentParagraphs ? 1 : 0,
+          ...focusSettings,
           fontFamily,
         })
       );
     } catch {}
   }, [
     indentParagraphs,
+    focusSettings,
     paragraphSpacing,
     lineHeight,
     letterSpacing,
@@ -513,6 +571,7 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
       {
         element: HTMLElement;
         originalHtml: string;
+        originalLang?: string;
         translated: string;
         showingOriginal: boolean;
         noteRefChunks: string[];
@@ -566,73 +625,70 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
    * Apply translations to the rendered HTML
    * Now works with element-level XPaths (e.g., /body[1]/p[1]) instead of text nodes
    */
-  const applyTranslations = useCallback(() => {
-    if (!contentRef.current || translations.length === 0) return;
+  const applyTranslations = useCallback(
+    (signal: AbortSignal) => {
+      if (!contentRef.current || translations.length === 0) return;
 
-    elementsRef.current.clear();
+      const previous = elementsRef.current;
+      elementsRef.current = new Map();
 
-    // Build translation map
-    const translationMap = new Map<string, Translation>();
-    for (const t of translations) {
-      translationMap.set(t.xpath, t);
-    }
+      // Build translation map
+      const translationMap = new Map<string, Translation>();
+      for (const t of translations) {
+        translationMap.set(t.xpath, t);
+      }
 
-    // First, try to match by data-xpath attribute (for fallback reconstructed HTML)
-    const elementsWithXpath =
-      contentRef.current.querySelectorAll('[data-xpath]');
-    if (elementsWithXpath.length > 0) {
-      elementsWithXpath.forEach((el) => {
-        const xpath = el.getAttribute('data-xpath');
-        if (!xpath) return;
-
+      const register = (el: HTMLElement, xpath: string, annotated = false) => {
         const translation = translationMap.get(xpath);
-        if (!translation) return;
-
+        if (!translation) return false;
+        const old = previous.get(xpath);
+        const sameNode = old?.element === el;
         elementsRef.current.set(xpath, {
-          element: el as HTMLElement,
-          // Use original_html if available (preserves em, i, etc.), fallback to original_text
-          originalHtml: translation.original_html || translation.original_text,
+          element: el,
+          originalHtml: annotated
+            ? translation.original_html || translation.original_text
+            : sameNode
+              ? old.originalHtml
+              : el.innerHTML,
+          originalLang: sameNode
+            ? old.originalLang
+            : passageLanguage(el, contentRef.current),
           translated: translation.translated_text,
-          showingOriginal: true, // Will be set by updateAllElements
-          noteRefChunks: collectNoteRefChunks(el as HTMLElement),
+          showingOriginal: true,
+          noteRefChunks: sameNode
+            ? old.noteRefChunks
+            : collectNoteRefChunks(el),
         });
+        el.setAttribute('data-bilingual', 'true');
+        el.style.cursor = 'pointer';
+        el.addEventListener(
+          'click',
+          (e) => {
+            e.stopPropagation();
+            toggleElement(xpath);
+          },
+          { signal }
+        );
+        return true;
+      };
 
-        // Make element clickable
-        (el as HTMLElement).setAttribute('data-bilingual', 'true');
-        (el as HTMLElement).style.cursor = 'pointer';
-        el.addEventListener('click', (e) => {
-          e.stopPropagation();
-          toggleElement(xpath);
+      // Reconstructed markup carries canonical XPaths. Original EPUBs need a walk.
+      const annotated =
+        contentRef.current.querySelectorAll<HTMLElement>('[data-xpath]');
+      if (annotated.length) {
+        annotated.forEach((el) => {
+          const xpath = el.getAttribute('data-xpath');
+          if (xpath) register(el, xpath, true);
         });
-      });
+      } else {
+        walkReaderBlocks(contentRef.current, register);
+      }
 
-      // Set initial state and return early
+      // Initialize elements to match the current showOriginal state
       updateAllElements(showOriginalRef.current);
-      return;
-    }
-
-    walkReaderBlocks(contentRef.current, (el, xpath) => {
-      const translation = translationMap.get(xpath);
-      if (!translation) return false;
-      elementsRef.current.set(xpath, {
-        element: el,
-        originalHtml: el.innerHTML,
-        translated: translation.translated_text,
-        showingOriginal: true,
-        noteRefChunks: collectNoteRefChunks(el),
-      });
-      el.setAttribute('data-bilingual', 'true');
-      el.style.cursor = 'pointer';
-      el.addEventListener('click', (e) => {
-        e.stopPropagation();
-        toggleElement(xpath);
-      });
-      return true;
-    });
-
-    // Initialize elements to match the current showOriginal state
-    updateAllElements(showOriginalRef.current);
-  }, [translations]);
+    },
+    [translations]
+  );
 
   /**
    * Toggle text in a specific element by xpath
@@ -652,13 +708,20 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
       data.element.innerHTML = data.originalHtml;
       data.showingOriginal = true;
     }
-    applyElementLang(data.element, data.showingOriginal);
+    applyElementLang(data.element, data.showingOriginal, data.originalLang);
+    applyWordFocus(data.element, focusRef.current);
   };
 
   /** Keep the element's lang attribute in sync with the text it shows, so
    *  hyphenation and CJK-aware rendering apply to the right language. */
-  const applyElementLang = (el: HTMLElement, showingOriginal: boolean) => {
-    const lang = showingOriginal ? langsRef.current.src : langsRef.current.tgt;
+  const applyElementLang = (
+    el: HTMLElement,
+    showingOriginal: boolean,
+    originalLang?: string
+  ) => {
+    const lang = showingOriginal
+      ? originalLang || langsRef.current.src
+      : langsRef.current.tgt;
     if (lang) el.lang = lang;
     else el.removeAttribute('lang');
   };
@@ -675,7 +738,7 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
         renderTranslated(data);
       }
       data.showingOriginal = showOrig;
-      applyElementLang(data.element, showOrig);
+      applyElementLang(data.element, showOrig, data.originalLang);
     });
   }, []);
 
@@ -812,7 +875,7 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
       container.removeEventListener('click', handleLinkClick, true);
       container.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [rawHtml, activateInternalLink]);
+  }, [rawHtml, isLoading, activateInternalLink]);
 
   // Close the note popover when the chapter changes
   useEffect(() => {
@@ -872,29 +935,46 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
     });
   }, []);
 
-  // Apply translations (or just register elements for tracking) when content
-  // changes. Skip-translation books need elementsRef populated too so the
-  // IntersectionObserver can fire onProgressChange and save reading position.
-  useEffect(() => {
-    if (!rawHtml) return;
-    // Small delay to ensure DOM is ready
-    const timer = setTimeout(() => {
-      if (translations.length > 0) {
-        applyTranslations();
-      } else {
-        registerElementsForTracking();
-      }
-      // Signal that elements are ready for observer setup
-      setTranslationsReady((c) => c + 1);
-    }, 100);
-    return () => clearTimeout(timer);
-  }, [rawHtml, translations, applyTranslations, registerElementsForTracking]);
+  // Capture the original markup before focus styling. A chapter can be
+  // re-mounted with identical HTML after loading, or with new translations.
+  useLayoutEffect(() => {
+    if (!rawHtml || !contentRef.current) return;
+    const controller = new AbortController();
+    if (translations.length > 0) {
+      applyTranslations(controller.signal);
+    } else {
+      registerElementsForTracking();
+    }
+    setTranslationsReady((c) => c + 1);
+    return () => controller.abort();
+  }, [
+    rawHtml,
+    isLoading,
+    translations,
+    applyTranslations,
+    registerElementsForTracking,
+  ]);
 
-  // Update text when showOriginal changes
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (showOriginalRef.current === showOriginal) return;
     showOriginalRef.current = showOriginal;
     updateAllElements(showOriginal);
   }, [showOriginal, updateAllElements]);
+
+  // Decorate only the displayed text, after the original markup has been
+  // captured. Changing strength must preserve individual paragraph flips.
+  useLayoutEffect(() => {
+    const root = contentRef.current;
+    if (!translationsReady || !root) return;
+    applyWordFocus(root, activeFocus);
+    const anchor = focusAnchor.current;
+    focusAnchor.current = null;
+    if (anchor && root.contains(anchor.element)) {
+      const delta = anchor.element.getBoundingClientRect().top - anchor.top;
+      if (Math.abs(delta) > 1) window.scrollBy(0, delta);
+    }
+    if (activeFocus.wordFocus !== 'off') return () => clearWordFocus(root);
+  }, [activeFocus, translationsReady, showOriginal]);
 
   // Set up IntersectionObserver to track visible elements (after translations applied)
   useEffect(() => {
@@ -923,6 +1003,7 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
             topmost = element;
           }
         });
+        topParagraph.current = topmost;
         const location = topmost && locations.get(topmost);
         if (!location || location.xpath === lastXpath) return;
         lastXpath = location.xpath;
@@ -947,6 +1028,7 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
 
     return () => {
       observer.disconnect();
+      topParagraph.current = undefined;
       clearTimeout(timer);
     };
   }, [translationsReady]);
@@ -1149,6 +1231,7 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
   }, [isChaptersOpen]);
 
   const resetTypography = () => {
+    changeWordFocus(DEFAULT_WORD_FOCUS);
     setFontSize(TYPOGRAPHY_STEPS.fontSize.def);
     setParagraphSpacing(TYPOGRAPHY_STEPS.paragraphSpacing.def);
     setLineHeight(TYPOGRAPHY_STEPS.lineHeight.def);
@@ -1365,6 +1448,14 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
           cursor: pointer;
           transition: background-color 0.2s;
         }
+        .epub-content span[data-ov-focus-run] {
+          all: unset;
+          font-weight: ${focusBodyWeight} !important;
+        }
+        .epub-content span[data-ov-focus] {
+          all: unset;
+          font-weight: ${focusStartWeight} !important;
+        }
         /* Hover tint only where there is a real pointer: on touch screens
            it would stick to the last tapped paragraph. */
         @media (hover: hover) {
@@ -1453,9 +1544,7 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
           lineHeight: lineHeight,
           letterSpacing: `${letterSpacing}em`,
           wordSpacing: `${wordSpacing}em`,
-          // Light-on-dark text renders visually heavier; compensate so the
-          // dark theme keeps the same apparent weight.
-          fontWeight: theme.dark ? Math.max(300, fontWeight - 25) : fontWeight,
+          fontWeight: textWeight,
         }}
       >
         {isLoading && (
@@ -1633,8 +1722,6 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
         {isMenuOpen && (
           <div className="fab-menu" ref={menuRef}>
             {menuPage === 'typography' ? (
-              /* Typography page: replaces the main list instead of growing
-                 it, so every setting fits without scrolling the menu. */
               <>
                 {menuPageHeader('typography', t.reader.typography)}
                 <div className="fab-typography-panel">
@@ -1657,6 +1744,12 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
                       ))}
                     </div>
                   </div>
+                  {hasEnglish && (
+                    <WordFocusControls
+                      settings={focusSettings}
+                      onChange={changeWordFocus}
+                    />
+                  )}
                   {typographySteppers.map(
                     ({ label, value, set, spec, showRaw }) => (
                       <div className="fab-typo-row" key={label}>
@@ -1754,7 +1847,6 @@ const BilingualReaderV2: React.FC<BilingualReaderV2Props> = ({
                     onClick={() => {
                       const next = !showOriginal;
                       setShowOriginal(next);
-                      updateAllElements(next);
                       onShowOriginalChange?.(next);
                     }}
                   >

@@ -25,6 +25,7 @@ interface ChapterContent {
   title: string;
   originalTitle: string;
   author: string;
+  languagePair?: string;
   styles: string;
   currentChapter: number;
   chapterInfo: {
@@ -174,6 +175,7 @@ function SharedBookView({ shareToken }: SharedBookViewProps) {
         styles={chapterContent.styles}
         title={chapterContent.title}
         author={chapterContent.author}
+        languagePair={chapterContent.languagePair}
         currentChapter={currentChapter}
         totalChapters={chapters.length}
         chapters={chapters}

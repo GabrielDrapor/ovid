@@ -930,6 +930,7 @@ export default {
               title: chapterData.book.title,
               originalTitle: chapterData.book.original_title,
               author: chapterData.book.author,
+              languagePair: chapterData.book.language_pair,
               styles: chapterData.book.styles,
               currentChapter: chapterNumber,
               chapterInfo: {

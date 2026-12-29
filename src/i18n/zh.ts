@@ -191,6 +191,12 @@ export const zh: Messages = {
       dark: '夜间',
     } as Record<string, string>,
     firstLineIndent: '首行缩进',
+    wordFocus: '英文词首加粗',
+    wordFocusLevels: { off: '关', light: '轻', strong: '强' },
+    saccadeInterval: '跳视间隔',
+    saccadeSteps: ['每个词', '跳过 1 个词', '跳过 2 个词', '跳过 3 个词'],
+    fixationStrength: '注视点强度',
+    fixationSteps: ['首字母', '前 1/3', '前 1/2', '前 2/3'],
     typography: '排版',
     font: '字体',
     fontNames: {
